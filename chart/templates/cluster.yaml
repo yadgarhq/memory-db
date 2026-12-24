@@ -1,0 +1,72 @@
+{{- /*
+THE ENGINE THIS MODULE IS THE ONLY WRITER OF, rendered by the chart that consumes it:
+a CloudNativePG `Cluster` running PostgreSQL 17 (ADR-1638, memory P2 and P10).
+
+ADR-0752 keeps an object that exactly one module consumes out of `yadgarhq/platform`.
+This Cluster has exactly one consumer, the Deployment rendered beside it. The
+platform chart installs the operator alone (P10a, `operators.cloudnativePg.create`).
+
+EVERY IDENTITY FIELD BELOW IS READ FROM THE KEYS THE POD ALREADY READS. The Cluster's
+name is `database.host` without its `-rw` suffix, because CloudNativePG names the
+read-write Service `<cluster>-rw`. The database it bootstraps is `database.name` and
+its owner is `database.user`. CloudNativePG writes the owner's password into the
+Secret `<cluster>-app`, key `password`, which is the Secret and the key
+`templates/deployment.yaml` mounts as DB_PASSWORD_FILE; `render-checks.yaml` refuses
+a `database.passwordSecret` that is not `<cluster>-app`. `scripts/tests/test_cnpg.py`
+asserts the two sides against each other by reading BOTH out of the rendered objects.
+
+NO PASSWORD IN GIT. CloudNativePG generates the owner's password on bootstrap, so it
+is created in-cluster and never passes through a commit (ADR-0517).
+*/}}
+{{- if .Values.database.create }}
+{{- $cluster := trimSuffix "-rw" .Values.database.host }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ $cluster | quote }}
+  # TWO ANNOTATIONS, AND NEITHER COVERS THE OTHER'S PATH. A Cluster is a
+  # DATA-BEARING object. `argocd.argoproj.io/sync-options: Prune=false` protects
+  # it when a render DROPS it, at sync time; `helm.sh/resource-policy: keep` is
+  # what Argo's app-deletion cascade and `helm uninstall` read. Same pair, same
+  # reasoning, as tag-db's MariaDB.
+  annotations:
+    helm.sh/resource-policy: keep
+    argocd.argoproj.io/sync-options: Prune=false
+  labels:
+    app.kubernetes.io/name: {{ .Chart.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  imageName: {{ .Values.database.instance.image | quote }}
+  instances: {{ .Values.database.instance.replicas | int64 }}
+
+  bootstrap:
+    initdb:
+      database: {{ .Values.database.name | quote }}
+      owner: {{ .Values.database.user | quote }}
+
+  postgresql:
+    parameters:
+      # THE ENGINE'S CEILING IS THE CHART'S OWN NUMBER. `store`'s headroom check
+      # reads `database.engineMaxConnections`; rendering the same key here makes
+      # the engine and the arithmetic one fact.
+      max_connections: {{ .Values.database.engineMaxConnections | int64 | quote }}
+    {{- if .Values.database.instance.tls.required }}
+    # REFUSE CLEARTEXT TCP. CloudNativePG places these rules ahead of its own, so
+    # a TCP connection without TLS meets `reject` first. Unix-socket connections
+    # are `local`, not `host`, and are unaffected.
+    pg_hba:
+      - hostnossl all all all reject
+    {{- end }}
+
+  storage:
+    size: {{ .Values.database.instance.storage.size | quote }}
+    # AN EMPTY CLASS OMITS THE FIELD, so the target cluster's default
+    # StorageClass binds the volume.
+    {{- with .Values.database.instance.storage.className }}
+    storageClass: {{ . | quote }}
+    {{- end }}
+
+  resources:
+    {{- toYaml .Values.database.instance.resources | nindent 4 }}
+{{- end }}

@@ -1,0 +1,410 @@
+# In git the image points at a moving TAG; the PUBLISHED chart pins a DIGEST,
+# rewritten by ci-release at package time (D65). The two differ deliberately: a
+# chart in git that pinned a digest would need a commit per release, and a
+# published chart that pointed at a tag would not be reproducible.
+# Install from the published OCI chart (oci://ghcr.io/yadgarhq/charts/memory-db); the
+# release pins it to the image digest. A checkout of chart/ renders `latest`, a
+# moving tag, and is for development only.
+image:
+  repository: ghcr.io/yadgarhq/memory-db
+  tag: latest
+
+# At least two, always (D55). D18's cache coherence, D23's client-side balancing
+# and D47's atomic claim are multi-replica behaviours; one replica makes an
+# entire category of defect unreachable.
+replicaCount: 2
+
+# Requests are MANDATORY: an HPA cannot compute utilisation without them, and a
+# pod with no request is BestEffort and evicted first (D68). Memory has a limit;
+# CPU deliberately does not — throttling a latency-bound service is the opposite
+# of what scaling out is for.
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+# D80: the platform is a deployment choice, so every number the binary needs is
+# a value here rather than a default only a fork can reach. The engine's
+# numbers below are a stock PostgreSQL's — port 5432, 100 connections. An
+# adopter on RDS, Cloud SQL or Azure Database for PostgreSQL has different
+# numbers and sets them here.
+database:
+  # THE ENGINE IS POSTGRESQL 17 OR LATER, AND NOTHING ELSE (ADR-1638). The pod
+  # checks the server's identity at boot and refuses a MariaDB or MySQL server,
+  # naming the engine.
+  #
+  # `<cluster>-rw` is the read-write Service CloudNativePG creates for a
+  # `Cluster` named `<cluster>`. With `create` below true the chart creates that
+  # Cluster and names it from this key with the `-rw` removed.
+  host: memory-db-rw
+  port: 5432
+  name: memory
+  user: memory
+  # The Secret the pod mounts, whose `password` key it reads as
+  # DB_PASSWORD_FILE. CloudNativePG writes `<cluster>-app` for the owner of the
+  # database it bootstraps, with `username` and `password` keys, so with
+  # `create` true this must be `<cluster>-app`; a render check refuses another
+  # name.
+  passwordSecret: memory-db-app
+
+  # HOW TLS IS NEGOTIATED to the engine, and how far the engine's identity is
+  # checked: libpq's `sslmode`. One of: disable, allow, prefer, require,
+  # verify-full.
+  #
+  # `require` is the shipped default: it encrypts and checks no certificate.
+  # `verify-full` IS THE ONLY MODE THAT CHECKS THE ENGINE IS WHO IT CLAIMS, and
+  # it needs `sslCaSecret` below: CloudNativePG signs its server certificate
+  # with its own CA, in the Secret `<cluster>-ca`, key `ca.crt`.
+  #
+  # `verify-ca` CRASH-LOOPS THE POD. It names a check sqlx does not perform:
+  # every mode but `verify-full` skips the hostname check over a trust store
+  # seeded with the public web roots. `store` refuses it at boot.
+  #
+  # `allow` and `prefer` fall back to an UNENCRYPTED connection when the engine
+  # will not negotiate TLS, silently. They are offered only so that choosing one
+  # is a decision somebody wrote down.
+  #
+  # It governs BOTH connections the pod opens — D7's boot check and the serving
+  # pool — because both are built from one set of options. An unrecognised
+  # value (MariaDB's `required` among them) refuses the boot.
+  sslMode: require
+
+  # THE AUTHORITY `sslMode: verify-full` CHECKS AGAINST, as a Secret this chart
+  # mounts and whose path the binary is handed in `DB_SSL_CA_FILE`.
+  #
+  # EMPTY IS THE SHIPPED DEPLOYMENT AND IS LEGITIMATE. Under `require` no
+  # certificate is checked. Empty renders no environment variable, no mount and
+  # no volume.
+  #
+  # SET, THE SECRET MUST EXIST: this mount is required rather than optional, so
+  # a FailedMount event names the Secret.
+  sslCaSecret: ""
+  # The key inside that Secret holding the PEM bundle, mounted as `ca.pem`.
+  # `ca.crt` is what CloudNativePG's `<cluster>-ca` and cert-manager call it.
+  sslCaSecretKey: ca.crt
+
+  # THE OTHER HALF OF D4's ARITHMETIC, and the reason this one is not optional.
+  #
+  # `store`'s `check_engine_headroom` refuses boot when
+  # maxConnections x replicas exceeds engineMaxConnections minus
+  # engineOperatorReserve below, the reserve being what the engine keeps back
+  # so an operator can still log in. 100 is stock PostgreSQL's
+  # `max_connections`; a managed PostgreSQL derives it from instance size. When
+  # `create` below is true the chart renders this number INTO the Cluster's
+  # `max_connections`, so the engine and the arithmetic cannot disagree.
+  #
+  # 3 PER REPLICA (ADR-1006). 3 x 6 (`autoscaling.maxReplicas`) = 18, plus a
+  # surge pod's 3, stays far inside 100 - 5. The CloudNativePG app role carries
+  # no connection limit of its own (`rolconnlimit` -1); `store` reads it at boot
+  # and refuses a pool that would pass one (ADR-1638, M16).
+  maxConnections: 3
+  engineMaxConnections: 100
+
+  # THE RESERVE ITSELF (ADR-0849). `yadgar-store` compiled this in as `5`
+  # until v0.4.0 deleted it — the right number depends on the engine an
+  # adopter runs and on what else connects to it, the same reasoning as
+  # `engineMaxConnections` above.
+  #
+  # PostgreSQL's own `superuser_reserved_connections` (3 by default) serves a
+  # superuser alone, so it leaves nothing for a non-superuser operator — which
+  # is what 0 here would leave. `store` refuses a zero value at boot (operator
+  # ruling 2026-10-03); chart/values.schema.json's own minimum is 1 to match.
+  engineOperatorReserve: 5
+
+  # THE POOL'S OWN DURATIONS (ADR-0837). `yadgar-store` v0.4.0 deleted the
+  # three sqlx defaults these replace — 30s, 600s and 1800s — the same shape
+  # `migrationLockTimeoutSeconds` below already took for its own wait.
+  #
+  # `acquireTimeoutSeconds` IS BOUNDED 1..13 (chart/values.schema.json,
+  # ADR-1006): the timeout chain shrinks inward, each hop strictly below its
+  # caller. `memory` reaches this module over `yadgar-dial`, whose request
+  # timeout is a value in `memory`'s chart (ADR-1006 default 14s) that this chart cannot
+  # read; 14s is also the lowest that client accepts (`min_request_timeout`).
+  # An acquire wait equal to or longer than the caller's own deadline could
+  # never surface as THIS pool's error — the caller's timeout would always
+  # land first, one hop further from the cause. 12 leaves two seconds.
+  # `tests/chart_request_deadline.rs` pins the numbers against each other.
+  acquireTimeoutSeconds: 12
+  # How long an idle connection is kept before the pool closes it. Replaces
+  # sqlx's own 600s default.
+  idleTimeoutSeconds: 600
+  # The age at which a connection is retired however busy it is. Replaces
+  # sqlx's own 1800s default.
+  maxLifetimeSeconds: 1800
+
+  # HOW LONG A REPLICA WAITS FOR ANOTHER ONE'S MIGRATION, in seconds, before it
+  # fails its boot. Rendered as DB_MIGRATION_LOCK_TIMEOUT_SECONDS and read with
+  # NO fallback (ADR-0569, ADR-0837): `yadgar-store` v0.3.0 deleted the 60 it
+  # used to compile in, so this line is now the only place the wait is stated.
+  # Delete it, or null it, and the pod refuses to start naming both the
+  # variable and this key.
+  #
+  # Size it to this installation's slowest migration: two replicas start at
+  # once (D55), one migrates under the lock and the other waits this long.
+  #
+  # THE BOUND IS 1..590, and chart/values.schema.json is its one source:
+  #   - minimum 1, because `store`'s LockOptions refuses a shorter wait, and
+  #     PostgreSQL's `lock_timeout` of 0 would wait for ever on the advisory
+  #     lock;
+  #   - maximum 590. NOTHING KILLS A WAITING POD: this chart ships no liveness
+  #     or startup probe, and the readiness probe below only withholds traffic.
+  #     What a long wait does reach is the Deployment's default
+  #     progressDeadlineSeconds, 600 (this chart sets none), which marks the
+  #     rollout Progressing=False — Degraded in Argo — while a replica may still
+  #     be legitimately waiting. A pod turns Ready on the first passing probe
+  #     (successThreshold is unset, so 1), so the ramp after boot is about
+  #     initialDelaySeconds 2 + periodSeconds 2 = 4s; 600 - 4 = 596, and 590
+  #     keeps a margin. It is a ceiling, not a target: the migration itself and
+  #     the probe spend the same budget. The Argo sync timeout (25200s) is far
+  #     above it and not binding.
+  migrationLockTimeoutSeconds: 60
+
+  # ── THE ENGINE ITSELF, WHICH THIS CHART CAN CREATE ──────────────────────────
+  #
+  # OFF, AND THAT IS NOT A PREFERENCE. `postgresql.cnpg.io/v1` is a CRD-backed
+  # group, so a chart that rendered this object by default would fail to install
+  # on every cluster that has not adopted the CloudNativePG operator. An adopter
+  # who runs the operator sets this true; one who brings their own PostgreSQL —
+  # RDS, Cloud SQL, Azure Database for PostgreSQL — leaves it false and points
+  # `host` above at it.
+  #
+  # THE IDENTITY FIELDS ARE THE KEYS ABOVE, not a second set of their own: the
+  # Cluster's name is `host` without `-rw`, the database it bootstraps is
+  # `name`, its owner is `user`, and the password CloudNativePG mints lands in
+  # `passwordSecret`. Two sources for one fact drift, and the drift shows up as
+  # a connection error rather than as a missing file.
+  create: false
+
+  # THE GROUP-AND-VERSION STRING THE RENDER CHECK NAMES, recorded beside the
+  # toggle. `chart/templates/render-checks.yaml` passes the same string as a
+  # literal; `test_cnpg.py` keeps the two one.
+  cnpgOperator:
+    apiVersion: postgresql.cnpg.io/v1
+
+  # THE ENGINE-SIDE KNOBS. Each is rendered into the Cluster, and `test_cnpg.py`
+  # asserts that each one reaches it.
+  instance:
+    # PostgreSQL 17 (ADR-1638), the upstream CloudNativePG image without
+    # pgvector or pg_textsearch: slice 1 needs neither (P10). The image that
+    # carries both replaces this before M10, M11 and M18. A value, so a
+    # mirrored registry can move it. PINNED BY DIGEST beside the tag (D61).
+    image: ghcr.io/cloudnative-pg/postgresql:17.11@sha256:70664ebcfa1100361b5bdc28bbf06fdbe08db2dc4ad7bd14de33c5e05fe8ea8e
+
+    # ONE instance. More instances are CloudNativePG streaming replicas; the
+    # two-replica invariant in this estate is about the SERVICES, and this
+    # module's own `replicaCount` exercises it against one engine.
+    replicas: 1
+
+    tls:
+      # `required: true` REFUSES A CLEARTEXT TCP CONNECTION. It renders a
+      # `hostnossl all all all reject` rule ahead of CloudNativePG's own rules.
+      # Nothing here loses by it: `sslMode` above defaults to `require`.
+      # Unix-socket connections (the operator's own probes) are not TCP and are
+      # unaffected.
+      required: true
+
+    storage:
+      size: 1Gi
+      # EMPTY MEANS "the target cluster's default class": it renders NO
+      # `storageClass` field, so the cluster's default StorageClass binds the
+      # volume. Name your own class here if you want one.
+      className: ""
+
+    # Development sizing.
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        memory: 768Mi
+
+# THE OTHER TRANSPORT THIS POD HAS, and the one `database.sslMode` says nothing
+# about. `sslMode` decides how this pod reaches its ENGINE; this decides what
+# `memory` gets when it reaches this pod. That hop carries every memory and
+# every scope, and on a flat pod network it is readable by anyone on the network.
+#
+# PATHS AND A FLAG, NEVER AN ISSUER-SPECIFIC RESOURCE (D80). The chart names a
+# Secret and the keys inside it, and the binary is handed two file paths. In the
+# reference deployment cert-manager writes that Secret; on EKS a Secret assembled
+# by hand produces something neither the chart nor the binary can tell apart.
+# Nothing here requires a CRD, an issuer or a mesh.
+tls:
+  # NO DEFAULT HERE ANY MORE (ADR-0845, C-DB1). `tls.enabled` used to ship
+  # `false`, and the binary's own compiled-in default agreed with it; ADR-0845
+  # deleted that default from the binary, so a chart default would be the one
+  # compiled-in default this knob has left — invisible at the point of use and
+  # wrong the day somebody relies on it. `chart/values.schema.json` marks the
+  # key `required`, so an adopter who omits it meets a render-time refusal
+  # naming `tls.enabled` rather than a pod that silently serves cleartext.
+  # `chart/ci/values.yaml` sets it `true` so every shared gate that lints or
+  # renders this chart offline still has a value to coalesce.
+  #
+  # `tls.clientAuth` HAS NO DEFAULT EITHER (B-U5, ADR-0854): "off", "optional"
+  # or "required", quoted, rendered as LISTEN_TLS_CLIENT_AUTH whether or not
+  # TLS is on. `optional` and `required` verify a caller's certificate against
+  # `tls.clientCaSecret` / `tls.clientCaSecretKey` and need `tls.enabled: true`.
+  #
+  # THE CUT-OVER ITSELF IS STILL A SEPARATE, REVERTIBLE CHOICE. `memory` can
+  # already dial this pod over TLS and does not by default, so turning this on
+  # alone breaks the hop rather than securing it: the two flags move together,
+  # once certificates exist. The same discipline the attestation cut-over used.
+  #
+  # THERE IS NO SILENT MIDDLE STATE. `true` with a certificate that is missing,
+  # undecodable, or not the partner of its key fails at boot naming the file.
+  # The process NEVER opens a plaintext listener because TLS configuration
+  # failed. `false` with a certificate still configured is the reverted state,
+  # and memory-db logs a warning saying it is listening in cleartext, so nobody
+  # has to infer it.
+  #
+  # The Secret holding this module's OWN certificate and its private key.
+  #
+  # A `kubernetes.io/tls` Secret is what an issuer writes, and it carries
+  # `tls.crt`, `tls.key` and usually `ca.crt` together. The CALLER mounts only
+  # the `ca.crt` out of this same Secret — that is what `memory`'s
+  # `memoryDb.tls.caSecret` names — while this pod mounts the certificate and the
+  # key. One object, read differently by each side of the hop.
+  #
+  # AN EMPTY VALUE IS A LEGITIMATE DEPLOYMENT RATHER THAN A MISSING ONE. It is
+  # what every deployment looks like until the cut-over, and an adopter writing
+  # `tls.enabled: false` is what makes it legitimate. The requirement is
+  # CONDITIONAL — the template asks for this only when the flag is set —
+  # because a chart that demanded a Secret nobody has issued yet would fail to
+  # install on a cluster running perfectly well without one. The same D80
+  # argument that turned the KEDA ScaledObject off by default.
+  #
+  # NOT A PEM PASTED INTO THIS FILE, and the reason is stronger than it is for a
+  # CA bundle: this Secret holds a PRIVATE KEY. It also rotates, and a copy in
+  # git is correct only until the rotation nobody remembered to follow.
+  certSecret: memory-db-tls
+  # The keys inside that Secret holding the certificate and the private key.
+  # They are mounted as `tls.crt` and `tls.key`.
+  #
+  # Named rather than assumed: those are what a `kubernetes.io/tls` Secret uses,
+  # and a Secret assembled by hand for a deployment cert-manager does not run in
+  # is free to call them something else.
+  certSecretKey: tls.crt
+  keySecretKey: tls.key
+
+# THE LISTENER'S PROTOCOL LIMITS (ADR-1006, yaadgaar #218). Chart values with
+# defaults, not constants: a limit belongs where an operator can change it.
+# `yadgar-lifecycle` takes all four as parameters and has NO default of its own
+# (ADR-0569, ADR-0705): the binary refuses to boot when one is absent, not a
+# whole number or outside the range below, naming the variable and the key.
+# `chart/values.schema.json` carries the same ranges, and
+# `templates/render-checks.yaml` refuses a keepalive timeout that is not below
+# its interval, which no schema can express. `tests/chart_server_limits.rs`
+# pins every number here against the library's own range constants.
+server:
+  limits:
+    # HTTP/2 streams one connection may have open at once. Rendered as
+    # LISTEN_MAX_CONCURRENT_STREAMS. Range 1..10000.
+    maxConcurrentStreams: 256
+    # Seconds between HTTP/2 keepalive PINGs on an idle connection. Rendered as
+    # LISTEN_KEEPALIVE_INTERVAL_SECS. Range 1..3600.
+    keepaliveIntervalSeconds: 30
+    # Seconds to wait for a PING's answer before dropping the connection.
+    # Rendered as LISTEN_KEEPALIVE_TIMEOUT_SECS. Range 1..600, and STRICTLY
+    # BELOW `keepaliveIntervalSeconds`.
+    keepaliveTimeoutSeconds: 10
+    # Largest HTTP/2 header list a request may carry, in bytes. Rendered as
+    # LISTEN_MAX_HEADER_LIST_BYTES. Range 1024..1048576.
+    maxHeaderListBytes: 16384
+    # Seconds a connection lives before the server sends GOAWAY (30 min).
+    # Rendered as LISTEN_MAX_CONNECTION_AGE_SECS. Range 1..86400.
+    # yadgar-lifecycle reads it from v0.4.0; older releases ignore it.
+    maxConnectionAgeSeconds: 1800
+
+# D68: scale on CONCURRENCY, not CPU. A -db waits on its engine and a logic service
+# waits on its -db, so both saturate at low CPU — a CPU-driven HPA stays quiet
+# exactly when the system is in trouble.
+#
+# The signal is call RATE per replica, read from D67's metrics. Rate rather than
+# a gauge because nothing tracks in-flight requests yet: rate is what the
+# instrumentation actually exposes today, and pretending otherwise would give a
+# scaler that reads nothing. Stated here rather than silently substituted.
+#
+# OFF BY DEFAULT, and that is D80 rather than a change of mind about scaling. A
+# ScaledObject is `keda.sh/v1alpha1`, so a chart that emits one by default fails
+# to install on any cluster that has not adopted KEDA — a module chart may not
+# require a CRD the adopter did not choose. The reference deployment installs
+# KEDA and turns this on in its own values; everyone else gets `replicaCount`
+# replicas and a chart that applies cleanly.
+autoscaling:
+  enabled: false
+
+  # THE GROUP-AND-VERSION STRING THE RENDER CHECK NAMES, recorded here beside the
+  # toggle so an operator upgrade that moved the version turns the check red rather
+  # than silently weakening it. Read off KEDA as the estate pins it.
+  # `chart/templates/render-checks.yaml` passes the same string as a literal, because
+  # the suite reads the invocation's arguments off the template;
+  # `test_render_checks.py::test_every_declared_check_names_the_group_the_values_file_records`
+  # is the gate that keeps the two one.
+  kedaOperator:
+    apiVersion: keda.sh/v1alpha1
+
+  minReplicas: 2
+  # At least two, always (D55) — the floor is a correctness property, not a
+  # tuning knob: one replica makes a class of defect unreachable.
+  maxReplicas: 6
+  # Calls per second per replica before adding one.
+  threshold: "10"
+  prometheusAddress: http://prometheus-server.observability.svc.cluster.local
+
+# ADR-0523's ROTATION WATCHER: how often this pod re-hashes the files it read at
+# boot, and how long it waits before exiting on a change.
+#
+# THE WATCHER RUNS ON EVERY INSTALL, not only a TLS one. The watch set holds the
+# serving certificate and its key when `tls.enabled` is true, and it ALWAYS holds
+# the database password and the engine CA when one is named — files this process
+# reads once and then keeps using for the life of the pod. ADR-0523's rule is
+# about provenance rather than payload.
+
+# HOW LONG THIS POD STAYS ROUTABLE AFTER DELETION BEGINS (ledger 690). Kubelet
+# runs this sleep BEFORE it sends SIGTERM, so it buys the EndpointSlice removal
+# time to reach whatever routes here. It is spent INSIDE
+# `terminationGracePeriodSeconds` below, never added to it. The number `0`
+# renders no `lifecycle` block at all; the string "0" is refused (yaadgaar 639).
+# The reasoning, and why an `exec` of /bin/sleep is
+# not an option on a distroless image, is in `templates/deployment.yaml`.
+preStopSleepSeconds: 5
+
+# THE WHOLE BUDGET FOR A POD'S DEATH: the sleep above, then SIGTERM, then the
+# drain, then SIGKILL. 35 = 5 (sleep) + 25 (`yadgar_lifecycle::DRAIN_BUDGET`) +
+# 5 (the slack that constant's docstring reserves to log and exit). Kubelet
+# runs preStop before sending SIGTERM, so the sleep and the drain share one
+# clock. Lowering this below 30 (DRAIN_BUDGET + that slack, both owned by
+# lifecycle/src/drain.rs) breaks that crate's floor, not this chart's. The
+# number `0` renders nothing and returns the field to kubelet's 30s default.
+# The string "0" (`--set-string`) is refused: it would render an immediate
+# SIGKILL (yaadgaar 639).
+terminationGracePeriodSeconds: 35
+
+# THE ROLL. `maxUnavailable: 0` is the guarantee and `maxSurge: 1` is what pays
+# for it. Both are written out because the inherited default is 25% of the LIVE
+# replica count: 0/1 at two replicas, which is what this already does, but 1/2
+# once KEDA scales to `autoscaling.maxReplicas` — a capacity dip nobody chose.
+# `rollingUpdate: {}` returns the field to that default.
+rollingUpdate:
+  maxUnavailable: 0
+  maxSurge: 1
+
+# SPREAD THE REPLICAS OVER NODES, BUT NEVER AT THE COST OF A ROLL (ledger 691).
+# `ScheduleAnyway` is load-bearing rather than timid: `maxSurge: 1` above
+# briefly puts three pods on the reference cluster's two schedulable nodes, and
+# `DoNotSchedule` at `maxSkew: 1` would leave the surge pod Pending and hang the
+# rollout with no error. The `labelSelector` is deliberately NOT here — the
+# template writes `app: <chart name>` itself, because a selector that matches
+# nothing is a field that fails silently for the life of the chart. Set
+# `enabled: false` to render no constraint at all.
+topologySpread:
+  enabled: true
+  maxSkew: 1
+  topologyKey: kubernetes.io/hostname
+  whenUnsatisfiable: ScheduleAnyway
+
+networkPolicy:
+  enabled: false
+  clients: [memory]
+  scrapeFrom: {}

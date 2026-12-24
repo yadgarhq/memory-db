@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "engine": "postgres",
+  "major": "17",
+  "env": "YADGAR_TEST_PG_DSN",
+  "test_db_prefix": "memory_db_"
+}
