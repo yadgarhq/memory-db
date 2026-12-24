@@ -1,0 +1,79 @@
+//! Every migration memory-db has shipped stays byte for byte as it shipped
+//! (the rule task-db learned in yaadgaar #488 and #249).
+//!
+//! `yadgar-store` records a SHA-256 of each applied migration's exact bytes and
+//! refuses to boot when a recorded digest differs from the binary's. So a
+//! cosmetic edit to an applied migration (a re-indent, a move to another
+//! module, a change to a `format!` constant its SQL is built from) reaches no
+//! deployed store as new SQL and instead stops every one of them booting.
+//!
+//! The digests are of each migration's SQL as the PR that added it shipped it.
+//! They are literals, never derived at run time. The comparison uses
+//! `Migration::checksum`, the same function the boot check calls, so this test
+//! and the boot refusal cannot disagree about what a digest is.
+
+use yadgar_memory_db::schema;
+use yadgar_store::migrate::Migration;
+
+const FROZEN: [(u64, &str, &str); 2] = [
+    (
+        1,
+        "create_memory",
+        "dd2a4a822dfc707b32fca630b4958984a2f38fc1194aaa8dbea10ccb90f67192",
+    ),
+    (
+        2,
+        "memory_write_claim",
+        "8b7204d079bd824fd9852c18fe9e09f6edb86d1ae23cd939c16b1dd95e271eaf",
+    ),
+];
+
+/// The comparison itself, over any list of migrations, so a test can hand it
+/// an edited copy and watch it refuse.
+fn check(all: &[&Migration]) -> Result<(), String> {
+    for (version, name, digest) in FROZEN {
+        let m = all
+            .iter()
+            .find(|m| m.version == version)
+            .ok_or_else(|| format!("migration {version} is gone"))?;
+        if m.name != name {
+            return Err(format!("migration {version} was renamed"));
+        }
+        if m.checksum() != digest {
+            return Err(format!("migration {version} ({name}) was edited"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn every_shipped_migration_is_unchanged() {
+    let set = schema::migrations().expect("set");
+    let all: Vec<_> = set.pending_after(0).collect();
+    if let Err(e) = check(&all) {
+        panic!("{e}");
+    }
+}
+
+/// The M2 criterion: edit the text of migration 1 and the check fails. One
+/// trailing space is enough, which is the whole point.
+#[test]
+fn an_edit_to_migration_1_fails_the_check() {
+    let set = schema::migrations().expect("set");
+    let mut edited: Vec<Migration> = set.pending_after(0).cloned().collect();
+    edited[0].sql.push(' ');
+    let all: Vec<&Migration> = edited.iter().collect();
+    assert_eq!(
+        check(&all),
+        Err("migration 1 (create_memory) was edited".to_string())
+    );
+}
+
+#[test]
+fn the_set_holds_exactly_the_frozen_migrations() {
+    // A new migration is added here deliberately, with its digest, in the PR
+    // that adds it. Forgetting to is the failure this assertion names.
+    let set = schema::migrations().expect("set");
+    let expected: Vec<u64> = FROZEN.iter().map(|(v, _, _)| *v).collect();
+    assert_eq!(set.versions(), expected);
+}

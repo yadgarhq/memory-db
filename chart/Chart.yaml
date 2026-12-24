@@ -1,0 +1,6 @@
+apiVersion: v2
+name: memory-db
+description: The memory module's -db twin — the only writer of memories, on PostgreSQL.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

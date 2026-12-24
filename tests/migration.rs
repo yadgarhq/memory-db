@@ -1,0 +1,278 @@
+//! The schema: migrations 1 and 2 (M2 of `plans/the-memory-module.md`), and the
+//! constraints PostgreSQL enforces itself (D82: a contract binds where it is
+//! enforced).
+//!
+//! Every insert here goes straight to the table. M2 has no RPC that writes a
+//! row, and the point is what the ENGINE refuses, whoever the writer is.
+
+mod support;
+
+use sqlx::PgPool;
+use support::World;
+
+/// PostgreSQL's SQLSTATEs for the ways a row is refused here.
+///
+/// `23514` is `check_violation`. `22001` is `string_data_right_truncation`: a
+/// value wider than its `VARCHAR` is refused, never cut. `23505` is
+/// `unique_violation`.
+const CHECK_FAILED: &str = "23514";
+const TOO_LONG: &str = "22001";
+const DUPLICATE: &str = "23505";
+
+fn code(err: &sqlx::Error) -> String {
+    err.as_database_error()
+        .and_then(|e| e.code())
+        .map(|c| c.into_owned())
+        .unwrap_or_else(|| panic!("not a PostgreSQL refusal: {err}"))
+}
+
+/// One column as `information_schema.columns` reports it.
+#[derive(Debug, PartialEq)]
+struct Column {
+    data_type: String,
+    nullable: bool,
+    default: Option<String>,
+    max_length: Option<i32>,
+}
+
+async fn column(pool: &PgPool, table: &str, name: &str) -> Column {
+    let (data_type, nullable, default, max_length): (String, String, Option<String>, Option<i32>) =
+        sqlx::query_as(
+            "SELECT data_type::text, is_nullable::text, column_default::text, \
+             character_maximum_length::int FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2",
+        )
+        .bind(table)
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .unwrap_or_else(|e| panic!("{table}.{name} is not a column: {e}"));
+    Column {
+        data_type,
+        nullable: nullable == "YES",
+        default,
+        max_length,
+    }
+}
+
+async fn insert_memory(pool: &PgPool, id: &str, anchor_reason: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO memory (id, version, project_id, owner_user_id, visibility, created_by, \
+         updated_by, created_at, updated_at, content, anchor_reason) \
+         VALUES ($1, 1, 'p', 'u', 1, 'u', 'u', now(), now(), 'c', $2)",
+    )
+    .bind(id)
+    .bind(anchor_reason)
+    .execute(pool)
+    .await
+    .map(|_| ())
+}
+
+async fn insert_claim(pool: &PgPool, user: &str, key: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO memory_write (project_id, user_id, idem_key, rpc, response) \
+         VALUES ('p', $1, $2, 'CreateMemory', ''::bytea)",
+    )
+    .bind(user)
+    .bind(key)
+    .execute(pool)
+    .await
+    .map(|_| ())
+}
+
+#[tokio::test]
+async fn an_empty_database_boots_to_migration_2_with_both_tables() {
+    let w = World::fresh("memory_db_migration_boot").await;
+    assert_eq!(w.applied, 2, "migrations 1-2 apply, and no other");
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT table_name::text FROM information_schema.tables \
+         WHERE table_schema = current_schema() AND table_name IN ('memory', 'memory_write') \
+         ORDER BY table_name",
+    )
+    .fetch_all(&w.pool)
+    .await
+    .expect("tables");
+    assert_eq!(tables, ["memory", "memory_write"]);
+}
+
+#[tokio::test]
+async fn the_memory_columns_have_the_plans_types() {
+    let w = World::fresh("memory_db_migration_memory_columns").await;
+    let p = &w.pool;
+
+    let content = column(p, "memory", "content").await;
+    assert_eq!(content.data_type, "text");
+    assert!(!content.nullable);
+
+    assert_eq!(column(p, "memory", "tags").await.data_type, "jsonb");
+
+    let heat = column(p, "memory", "heat").await;
+    assert_eq!(heat.data_type, "double precision");
+    assert_eq!(heat.default.as_deref(), Some("1.0"));
+
+    let stability = column(p, "memory", "stability").await;
+    assert_eq!(stability.data_type, "double precision");
+    assert_eq!(stability.default.as_deref(), Some("0.0"));
+
+    let anchor_reason = column(p, "memory", "anchor_reason").await;
+    assert_eq!(anchor_reason.data_type, "text");
+    assert!(anchor_reason.nullable);
+
+    for name in ["deleted_at", "valid_until"] {
+        let c = column(p, "memory", name).await;
+        assert_eq!(c.data_type, "timestamp with time zone", "{name}");
+        assert!(c.nullable, "{name} must be nullable");
+    }
+}
+
+#[tokio::test]
+async fn an_anchor_reason_of_1025_bytes_is_refused_and_1024_is_stored() {
+    let w = World::fresh("memory_db_migration_anchor_reason").await;
+    let err = insert_memory(&w.pool, "m1", &"r".repeat(1025))
+        .await
+        .expect_err("1,025 bytes must be refused");
+    assert_eq!(code(&err), CHECK_FAILED, "{err}");
+    insert_memory(&w.pool, "m2", &"r".repeat(1024))
+        .await
+        .expect("1,024 bytes is the limit, inclusive");
+}
+
+/// BYTES, not characters (ADR-1637): 342 three-byte characters are 1,026
+/// bytes, so `char_length` would pass what `octet_length` refuses.
+#[tokio::test]
+async fn the_anchor_reason_bound_counts_bytes_not_characters() {
+    let w = World::fresh("memory_db_migration_anchor_bytes").await;
+    let err = insert_memory(&w.pool, "m1", &"€".repeat(342))
+        .await
+        .expect_err("1,026 bytes in 342 characters must be refused");
+    assert_eq!(code(&err), CHECK_FAILED, "{err}");
+}
+
+#[tokio::test]
+async fn the_memory_write_columns_and_key_are_the_claim_units() {
+    let w = World::fresh("memory_db_migration_write_columns").await;
+    let p = &w.pool;
+
+    let key = column(p, "memory_write", "idem_key").await;
+    assert_eq!(key.data_type, "character varying");
+    assert_eq!(key.max_length, Some(255));
+
+    assert!(!column(p, "memory_write", "rpc").await.nullable);
+
+    for name in ["request_fingerprint", "caller_fingerprint"] {
+        let c = column(p, "memory_write", name).await;
+        assert_eq!(c.data_type, "bytea", "{name}");
+        assert!(c.nullable, "{name} must be nullable");
+    }
+
+    let created = column(p, "memory_write", "created_at").await;
+    assert!(!created.nullable, "created_at feeds M21's sweep");
+
+    let response = column(p, "memory_write", "response").await;
+    assert_eq!(response.data_type, "bytea");
+    assert!(!response.nullable);
+
+    let pk: Vec<String> = sqlx::query_scalar(
+        "SELECT a.attname::text FROM pg_index i \
+         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
+         WHERE i.indrelid = 'memory_write'::regclass AND i.indisprimary \
+         ORDER BY array_position(i.indkey::int2[], a.attnum)",
+    )
+    .fetch_all(p)
+    .await
+    .expect("primary key");
+    assert_eq!(pk, ["project_id", "user_id", "idem_key"]);
+}
+
+#[tokio::test]
+async fn an_idem_key_of_255_characters_is_stored_and_256_is_refused() {
+    let w = World::fresh("memory_db_migration_idem_key").await;
+    insert_claim(&w.pool, "u", &"k".repeat(255))
+        .await
+        .expect("255 characters is the limit, inclusive");
+    let err = insert_claim(&w.pool, "u", &"k".repeat(256))
+        .await
+        .expect_err("256 characters must be refused");
+    assert_eq!(code(&err), TOO_LONG, "{err}");
+}
+
+/// A fingerprint is a SHA-256: exactly 32 bytes when it is set.
+#[tokio::test]
+async fn a_fingerprint_that_is_not_32_bytes_is_refused() {
+    let w = World::fresh("memory_db_migration_fingerprint").await;
+    for column in ["request_fingerprint", "caller_fingerprint"] {
+        // AUDIT: `column` is one of two literals above.
+        let sql = format!(
+            "INSERT INTO memory_write (project_id, user_id, idem_key, rpc, response, {column}) \
+             VALUES ('p', 'u', $1, 'CreateMemory', ''::bytea, $2)"
+        );
+        let err = sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
+            .bind(format!("short-{column}"))
+            .bind(vec![0u8; 31])
+            .execute(&w.pool)
+            .await
+            .expect_err("31 bytes must be refused");
+        assert_eq!(code(&err), CHECK_FAILED, "{column}: {err}");
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(format!("exact-{column}"))
+            .bind(vec![0u8; 32])
+            .execute(&w.pool)
+            .await
+            .unwrap_or_else(|e| panic!("{column}: 32 bytes must be stored: {e}"));
+    }
+}
+
+/// ADR-1808: a key compares byte for byte. A trailing space and a case
+/// variant are two claims, never one.
+#[tokio::test]
+async fn claim_keys_differing_by_a_trailing_space_or_case_are_distinct() {
+    let w = World::fresh("memory_db_migration_claim_exact").await;
+    for key in ["k9", "k9 ", "K9"] {
+        insert_claim(&w.pool, "u", key)
+            .await
+            .unwrap_or_else(|e| panic!("{key:?} is its own claim: {e}"));
+    }
+    let err = insert_claim(&w.pool, "u", "k9")
+        .await
+        .expect_err("the same key twice is one claim");
+    assert_eq!(code(&err), DUPLICATE, "{err}");
+}
+
+/// ADR-1808 for ids: a case variant or a trailing space is another row.
+#[tokio::test]
+async fn memory_ids_differing_by_a_trailing_space_or_case_are_distinct() {
+    let w = World::fresh("memory_db_migration_id_exact").await;
+    for id in ["yadgar:memory:a", "yadgar:memory:a ", "yadgar:memory:A"] {
+        insert_memory(&w.pool, id, "")
+            .await
+            .unwrap_or_else(|e| panic!("{id:?} is its own row: {e}"));
+    }
+}
+
+/// `"C"` orders by byte, so M3's keyset pages do not depend on the locale the
+/// cluster was initialised with: upper case sorts before lower case.
+#[tokio::test]
+async fn ids_sort_by_byte() {
+    let w = World::fresh("memory_db_migration_id_order").await;
+    for id in ["b", "a", "B"] {
+        insert_memory(&w.pool, id, "").await.expect("insert");
+    }
+    let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM memory ORDER BY id")
+        .fetch_all(&w.pool)
+        .await
+        .expect("ids");
+    assert_eq!(ids, ["B", "a", "b"]);
+}
+
+#[tokio::test]
+async fn a_second_migrate_applies_nothing() {
+    let w = World::fresh("memory_db_migration_twice").await;
+    let again = yadgar_store::migrate::pg::apply(
+        &w.pool,
+        &yadgar_memory_db::schema::migrations().expect("set"),
+        &support::lock(),
+    )
+    .await
+    .expect("migrate again");
+    assert_eq!(again, 2);
+}
