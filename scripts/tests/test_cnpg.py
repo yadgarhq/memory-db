@@ -18,7 +18,7 @@ therefore asserted to be UNCHANGED by this whole change, against a literal count
 THE FALSE-GREEN THIS FILE IS WRITTEN AGAINST. The question "does this chart create
 the engine the pod dials" has exactly one admissible haystack: the RENDERED OBJECTS.
 Not a comment, not a values key read twice, not a substring of the rendered YAML —
-a `yaml.dump(...)` substring search answers "the text `memory-db-rw` appears
+a `yaml.dump(...)` substring search answers "the text `memory-db-pg-rw` appears
 somewhere", which is true of the Deployment's own env var and of any comment, and
 stays true after the CR's name is changed to something else entirely. So every
 equality below reads ONE RENDERED OBJECT AGAINST ANOTHER: the Cluster's own

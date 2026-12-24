@@ -62,7 +62,10 @@ Install memory-db from the published OCI chart: `helm install memory-db oci://gh
 With `database.create: true` the chart renders a CloudNativePG `Cluster` named
 `database.host` without its `-rw` suffix. CloudNativePG creates the database
 `database.name`, its owner `database.user`, and the Secret `<cluster>-app` the pod
-mounts. The operator itself is `yadgarhq/platform`'s (P10a).
+mounts. The defaults name the Cluster `memory-db-pg` (`database.host:
+memory-db-pg-rw`, `database.passwordSecret: memory-db-pg-app`), because a Cluster
+named `memory-db` collides with the chart's ServiceAccount and never bootstraps; a
+render check refuses that name. The operator itself is `yadgarhq/platform`'s (P10a).
 
 ## Local development
 
