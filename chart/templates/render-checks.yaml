@@ -608,3 +608,35 @@ template trace that names no key.
       (kindOf $instance) (toJson $instance)) }}
 {{- end }}
 {{- end }}
+
+{{/*
+MEMORY M3 CONTRACT: `projectValidation.mode` AND `projectValidation.orgGrants`
+ARE REQUIRED (ADR-1672, MO17 (a)).
+
+They render PROJECT_VALIDATION_MODE and PROJECT_VALIDATION_ORG_GRANTS, which
+the binary reads with no default (ADR-0569) and refuses to boot without. Each
+states what the GATEWAY's key of the same name states: memory-db serves the
+PROJECT read arm only when both are `enforcing`, because only then does the
+gateway refuse a caller who is not a member of the project. The schema
+requires the block and both keys; these refusals name the key for a values
+source the schema does not see first, and refuse any value other than the two
+words, so a typo cannot crashloop the pod.
+*/}}
+{{- if not (kindIs "map" .Values.projectValidation) }}
+{{- fail (join "" (list
+      "memory-db: `projectValidation` is absent or not a map. Write "
+      "`projectValidation.mode` and `projectValidation.orgGrants`, each \"counting\" "
+      "or \"enforcing\", as the gateway's chart states them (MO17). They have no "
+      "default: the PROJECT read arm is on only when both are \"enforcing\".")) }}
+{{- else }}
+{{- range $key := list "mode" "orgGrants" }}
+{{- $value := index $.Values.projectValidation $key }}
+{{- if not (has $value (list "counting" "enforcing")) }}
+{{- fail (printf (join "" (list
+      "memory-db: `projectValidation.%s` must be \"counting\" or \"enforcing\" "
+      "and is %s. State what the gateway's `projectValidation.%s` states; it "
+      "has no default (MO17)."))
+      $key (toJson $value) $key) }}
+{{- end }}
+{{- end }}
+{{- end }}

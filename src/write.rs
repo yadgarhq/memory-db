@@ -1,0 +1,152 @@
+//! `CreateMemory`. `UpdateMemory` and `DeleteMemory` are M4.
+//!
+//! One RPC is one transaction (D5), and the D9 claim is taken inside it with
+//! `yadgar-store`'s ADR-1620 unit on PostgreSQL (`idem::pg`, MQ9 (a)), so a
+//! write and the record that it happened commit together or not at all.
+
+use prost::Message as _;
+use sqlx::types::Json;
+use sqlx::{Postgres, Transaction};
+use tonic::Status;
+use yadgar_dial::Deadline;
+use yadgar_store::idem::{self, Claim, ClaimTable, Claimed, IdemError};
+
+use crate::pb::yadgar::common::v1::{Meta, Scope};
+use crate::pb::yadgar::memory::v1::*;
+use crate::rows::timestamp;
+use crate::service::MemoryDb;
+use crate::sql::{internal, scope_of};
+use crate::txn;
+
+mod payload;
+pub mod validate;
+
+use validate::Insert;
+
+/// The claim table migration 2 creates.
+const CLAIMS: &str = "memory_write";
+/// The `rpc` a create's claim records; another RPC reusing the key is refused.
+const CREATE_MEMORY: &str = "CreateMemory";
+
+impl MemoryDb {
+    pub(crate) async fn create(
+        &self,
+        req: CreateMemoryRequest,
+        deadline: Deadline,
+    ) -> Result<CreateMemoryResponse, Status> {
+        let scope = scope_of(&req.scope)?;
+        let memory = req
+            .memory
+            .as_ref()
+            .ok_or_else(|| Status::invalid_argument("memory is required"))?;
+        let key = validate::key(req.idempotency.as_ref())?;
+        // VALIDATION RUNS BEFORE THE CLAIM LOOKUP. A same-key retry whose
+        // scope changed in between (the caller left the team it names) is
+        // therefore refused by the team rule, not replayed.
+        let insert = validate::create(scope, memory)?;
+        let table = ClaimTable::new(CLAIMS).map_err(idem_error)?;
+        let claim = Claim {
+            project_id: &scope.project_id,
+            user_id: &scope.user_id,
+            key,
+            rpc: CREATE_MEMORY,
+            caller: None,
+        };
+
+        let mut held = txn::acquire(&self.pool, deadline).await?;
+        let mut tx = held.begin().await?;
+        match idem::pg::claim(&mut tx, &table, &claim, &payload::create(memory))
+            .await
+            .map_err(idem_error)?
+        {
+            Claimed::Fresh => {}
+            Claimed::Replay(original) => {
+                tx.rollback().await.map_err(internal)?;
+                return CreateMemoryResponse::decode(original.as_slice()).map_err(|e| {
+                    tracing::error!(error = %e, "memory-db stored a claim it cannot decode");
+                    Status::internal("storage error")
+                });
+            }
+            Claimed::Differs => return Err(Status::invalid_argument(idem::DIFFERENT_REQUEST)),
+            Claimed::DifferentOperation => {
+                return Err(Status::invalid_argument(idem::DIFFERENT_OPERATION))
+            }
+        }
+
+        // UUIDv7: time-ordered, so the keyset on `id` is creation order (D42).
+        let id = format!("yadgar:memory:{}", uuid::Uuid::now_v7());
+        let created = insert_row(&mut tx, &id, scope, memory, &insert).await?;
+        let response = CreateMemoryResponse {
+            meta: Some(Meta {
+                id,
+                version: 1,
+                project_id: scope.project_id.clone(),
+                owner_user_id: scope.user_id.clone(),
+                team_id: insert.team_id.clone(),
+                visibility: insert.visibility as i32,
+                created_by: scope.user_id.clone(),
+                updated_by: scope.user_id.clone(),
+                created_at: Some(timestamp(created)),
+                updated_at: Some(timestamp(created)),
+                deleted_at: None,
+                derived_from: Vec::new(),
+            }),
+        };
+        idem::pg::record(&mut tx, &table, &claim, &response.encode_to_vec())
+            .await
+            .map_err(idem_error)?;
+        tx.commit().await.map_err(internal)?;
+        Ok(response)
+    }
+}
+
+/// The row, with what memory-db assigns: version 1, the owner and author from
+/// `Scope`, heat 1.0 and stability 0.0. Returns `created_at` in microseconds.
+async fn insert_row(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &str,
+    scope: &Scope,
+    memory: &Memory,
+    insert: &Insert,
+) -> Result<i64, Status> {
+    let (until_s, until_us) = match insert.valid_until {
+        Some((s, us)) => (Some(s), Some(us)),
+        None => (None, None),
+    };
+    sqlx::query_scalar(
+        "INSERT INTO memory (id, version, project_id, owner_user_id, team_id, visibility,
+                             created_by, updated_by, created_at, updated_at, content, tags,
+                             source_path, provenance_agent, heat, stability, is_anchor,
+                             anchor_reason, valid_until)
+         VALUES ($1, 1, $2, $3, $4, $5, $3, $3, now(), now(), $6, $7, $8, $9, 1.0, 0.0, $10,
+                 $11, TIMESTAMPTZ 'epoch' + $12::BIGINT * INTERVAL '1 second'
+                                          + $13::BIGINT * INTERVAL '1 microsecond')
+         RETURNING (EXTRACT(EPOCH FROM created_at) * 1000000)::BIGINT",
+    )
+    .bind(id)
+    .bind(&scope.project_id)
+    .bind(&scope.user_id)
+    .bind(&insert.team_id)
+    .bind(insert.visibility as i16)
+    .bind(&memory.content)
+    .bind(Json(&memory.tags))
+    .bind(&memory.source_path)
+    .bind(&memory.provenance_agent)
+    .bind(memory.is_anchor)
+    .bind(&memory.anchor_reason)
+    .bind(until_s)
+    .bind(until_us)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(internal)
+}
+
+fn idem_error(e: IdemError) -> Status {
+    match e {
+        IdemError::Database(e) => internal(e),
+        IdemError::InvalidTable(name) => {
+            tracing::error!(table = %name, "memory-db names an invalid claim table");
+            Status::internal("storage error")
+        }
+    }
+}

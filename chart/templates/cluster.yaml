@@ -52,8 +52,9 @@ spec:
       # the engine and the arithmetic one fact.
       max_connections: {{ .Values.database.engineMaxConnections | int64 | quote }}
     {{- if .Values.database.instance.tls.required }}
-    # REFUSE CLEARTEXT TCP. CloudNativePG places these rules ahead of its own, so
-    # a TCP connection without TLS meets `reject` first. Unix-socket connections
+    # REFUSE CLEARTEXT TCP. CloudNativePG places these rules after its fixed
+    # rules and before its default rule, so a TCP connection without TLS that
+    # no fixed rule admits meets `reject` before the default `host ... all`. Unix-socket connections
     # are `local`, not `host`, and are unaffected.
     pg_hba:
       - hostnossl all all all reject

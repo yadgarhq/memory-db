@@ -105,16 +105,19 @@ thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
+# THE CALLER'S DEADLINE (ADR-1019). Each handler reads `grpc-timeout` once at
+# entry, and `txn::acquire` bounds the pool wait by it, as task-db does. A dev
+# dependency until M3; `tests/chart_request_deadline.rs` still reads
+# `min_request_timeout()` back from it.
+yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.2.39" }
+# `yadgar:memory:<uuidv7>` (D42): time-ordered, so the keyset on `id` is
+# creation order. The same crate and feature task-db uses.
+uuid = { version = "1", features = ["v7"] }
 
 [build-dependencies]
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
-# A DEV DEPENDENCY UNTIL M3, as in tag-db before its S4. Only
-# `tests/chart_request_deadline.rs` names it, to read `min_request_timeout()`
-# back. M3's handlers bound each pool acquire by the caller's `grpc-timeout`
-# (ADR-1019) and make it a normal dependency.
-yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.2.39" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 # `tests/serve_tls.rs` proves the serving transport with REAL handshakes, so it
 # needs a gRPC CLIENT to handshake with — which the shipped binary has no use

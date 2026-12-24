@@ -317,6 +317,17 @@ spec:
             - name: LISTEN_TLS_CLIENT_AUTH
               value: {{ .Values.tls.clientAuth | quote }}
             {{- end }}
+            {{- if kindIs "map" .Values.projectValidation }}
+            # THE PROJECT READ ARM'S TWO KNOBS (ADR-1672, MO17 (a)), RENDERED
+            # UNCONDITIONALLY: the binary reads both with no default and refuses
+            # to boot without them. The arm is on only when both are
+            # `enforcing`. `templates/render-checks.yaml` refuses an absent or
+            # unknown value by name before this renders.
+            - name: PROJECT_VALIDATION_MODE
+              value: {{ .Values.projectValidation.mode | quote }}
+            - name: PROJECT_VALIDATION_ORG_GRANTS
+              value: {{ .Values.projectValidation.orgGrants | quote }}
+            {{- end }}
             {{- if and (kindIs "map" .Values.tls) .Values.tls.enabled .Values.tls.clientCaSecret }}
             # THE AUTHORITY this listener checks a CLIENT certificate against
             # when `tls.clientAuth` is `optional` or `required`; beside `off`

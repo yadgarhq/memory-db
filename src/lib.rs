@@ -5,15 +5,23 @@
 //! over gRPC — never by opening a connection of its own.
 //!
 //! It runs on PostgreSQL 17 or later and on nothing else (ADR-1638). M2 of
-//! `plans/the-memory-module.md` builds boot, TLS and the schema; every
-//! `MemoryDbService` RPC answers `UNIMPLEMENTED` until M3 and M4.
+//! `plans/the-memory-module.md` built boot, TLS and the schema; M3 serves
+//! `CreateMemory` and the three reads. `UpdateMemory` and `DeleteMemory`
+//! answer `UNIMPLEMENTED` until M4.
 
 #![forbid(unsafe_code)]
 
 pub mod boot;
+pub mod project_arm;
+pub mod read;
 pub mod rotate;
+pub mod rows;
 pub mod schema;
 pub mod service;
+pub mod setting;
+pub mod sql;
+pub mod txn;
+pub mod write;
 
 /// Generated from the vendored contract (D16, D70).
 ///
