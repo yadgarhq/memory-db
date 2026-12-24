@@ -1,5 +1,6 @@
-//! What D9's fingerprint is taken over, for `CreateMemory`.
+//! What D9's fingerprint is taken over, for the three writes.
 //!
+//! **CREATE.**
 //! The fields `CreateMemoryRequest`'s comment names, and only those: content,
 //! tags (in order), source_path, provenance_agent, is_anchor, anchor_reason,
 //! valid_until, meta.visibility and meta.team_id. `scope` and `idempotency`
@@ -13,7 +14,17 @@
 //! presence byte, so no two different payloads encode to the same bytes:
 //! tags `["ab"]` and `["a", "b"]` differ, and an absent `source_path` differs
 //! from an empty one.
+//!
+//! **UPDATE** (plan, Idempotency): `id`, `expect_version`, the mask paths
+//! sorted, and the value of each masked field. Unmasked fields are excluded,
+//! because they are not written. `scope` and `idempotency` are excluded.
+//! `UpdateMemoryRequest` carries no `unverified_actor`, so none is excluded
+//! by hand: the payload is a list of what IS covered, never a request with
+//! fields cleared.
+//!
+//! **DELETE**: `id` and `expect_version`.
 
+use super::mask::{Field, Mask};
 use crate::pb::yadgar::memory::v1::Memory;
 
 pub fn create(memory: &Memory) -> Vec<u8> {
@@ -30,8 +41,70 @@ pub fn create(memory: &Memory) -> Vec<u8> {
     out.push(6);
     out.push(u8::from(memory.is_anchor));
     optional(&mut out, 7, memory.anchor_reason.as_deref());
-    out.push(8);
-    match &memory.valid_until {
+    timestamp(&mut out, 8, memory.valid_until.as_ref());
+    out.push(9);
+    out.extend_from_slice(&meta.visibility.to_le_bytes());
+    string(&mut out, 10, &meta.team_id);
+    out
+}
+
+pub fn update(id: &str, expect_version: u64, mask: &Mask, memory: &Memory) -> Vec<u8> {
+    let mut out = Vec::new();
+    string(&mut out, 1, id);
+    out.push(2);
+    out.extend_from_slice(&expect_version.to_le_bytes());
+    out.push(3);
+    out.extend_from_slice(&(mask.fields.len() as u64).to_le_bytes());
+    // `mask.fields` is sorted and distinct (`mask::of`), so the paths and the
+    // values after them are in one order whatever order the caller sent.
+    for field in &mask.fields {
+        string(&mut out, 4, field.path());
+        masked(&mut out, *field, memory);
+    }
+    out
+}
+
+pub fn delete(id: &str, expect_version: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    string(&mut out, 1, id);
+    out.push(2);
+    out.extend_from_slice(&expect_version.to_le_bytes());
+    out
+}
+
+/// The value of one masked field, tagged as `create` tags it.
+fn masked(out: &mut Vec<u8>, field: Field, memory: &Memory) {
+    match field {
+        Field::Content => string(out, 1, &memory.content),
+        Field::Tags => {
+            out.push(2);
+            out.extend_from_slice(&(memory.tags.len() as u64).to_le_bytes());
+            for tag in &memory.tags {
+                string(out, 3, tag);
+            }
+        }
+        Field::SourcePath => optional(out, 4, memory.source_path.as_deref()),
+        Field::ProvenanceAgent => optional(out, 5, memory.provenance_agent.as_deref()),
+        Field::IsAnchor => {
+            out.push(6);
+            out.push(u8::from(memory.is_anchor));
+        }
+        Field::AnchorReason => optional(out, 7, memory.anchor_reason.as_deref()),
+        Field::ValidUntil => timestamp(out, 8, memory.valid_until.as_ref()),
+        Field::Heat => {
+            out.push(11);
+            out.extend_from_slice(&memory.heat.to_bits().to_le_bytes());
+        }
+        Field::Stability => {
+            out.push(12);
+            out.extend_from_slice(&memory.stability.to_bits().to_le_bytes());
+        }
+    }
+}
+
+fn timestamp(out: &mut Vec<u8>, tag: u8, value: Option<&prost_types::Timestamp>) {
+    out.push(tag);
+    match value {
         Some(t) => {
             out.push(1);
             out.extend_from_slice(&t.seconds.to_le_bytes());
@@ -39,10 +112,6 @@ pub fn create(memory: &Memory) -> Vec<u8> {
         }
         None => out.push(0),
     }
-    out.push(9);
-    out.extend_from_slice(&meta.visibility.to_le_bytes());
-    string(&mut out, 10, &meta.team_id);
-    out
 }
 
 fn string(out: &mut Vec<u8>, tag: u8, value: &str) {
@@ -65,92 +134,4 @@ fn optional(out: &mut Vec<u8>, tag: u8, value: Option<&str>) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::create;
-    use crate::pb::yadgar::common::v1::Meta;
-    use crate::pb::yadgar::memory::v1::Memory;
-
-    fn base() -> Memory {
-        Memory {
-            content: "c1".into(),
-            tags: vec!["T1".into(), "T2".into()],
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn each_covered_field_changes_the_payload() {
-        let b = create(&base());
-        let variants: Vec<Memory> = vec![
-            Memory {
-                content: "c2".into(),
-                ..base()
-            },
-            Memory {
-                tags: vec!["T2".into(), "T1".into()],
-                ..base()
-            },
-            Memory {
-                tags: vec!["T1T2".into()],
-                ..base()
-            },
-            Memory {
-                source_path: Some(String::new()),
-                ..base()
-            },
-            Memory {
-                provenance_agent: Some("a".into()),
-                ..base()
-            },
-            Memory {
-                is_anchor: true,
-                ..base()
-            },
-            Memory {
-                anchor_reason: Some("r".into()),
-                ..base()
-            },
-            Memory {
-                valid_until: Some(prost_types::Timestamp {
-                    seconds: 1,
-                    nanos: 0,
-                }),
-                ..base()
-            },
-            Memory {
-                meta: Some(Meta {
-                    visibility: 1,
-                    ..Default::default()
-                }),
-                ..base()
-            },
-            Memory {
-                meta: Some(Meta {
-                    team_id: "t1".into(),
-                    ..Default::default()
-                }),
-                ..base()
-            },
-        ];
-        for (i, v) in variants.iter().enumerate() {
-            assert_ne!(create(v), b, "variant {i} must not share the base payload");
-        }
-    }
-
-    #[test]
-    fn ignored_meta_fields_do_not_change_the_payload() {
-        let ignored = Memory {
-            meta: Some(Meta {
-                id: "yadgar:memory:x".into(),
-                version: 9,
-                created_at: Some(prost_types::Timestamp {
-                    seconds: 5,
-                    nanos: 0,
-                }),
-                ..Default::default()
-            }),
-            ..base()
-        };
-        assert_eq!(create(&ignored), create(&base()));
-    }
-}
+mod tests;
