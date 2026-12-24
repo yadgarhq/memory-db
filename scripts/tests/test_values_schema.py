@@ -92,6 +92,10 @@ REQUIRED_NO_DEFAULT = {
     # LISTEN_TLS_CLIENT_AUTH, so the chart has no default for the value that
     # renders it either.
     ("tls", "clientAuth"),
+    # memory M3 (MO17 (a)): the binary reads PROJECT_VALIDATION_MODE and
+    # PROJECT_VALIDATION_ORG_GRANTS with no default.
+    ("projectValidation", "mode"),
+    ("projectValidation", "orgGrants"),
 }
 
 # THE TWO MESSAGE SHAPES MEASURED: 3.20.2 and 4.3.0 (this builder's own pair,
@@ -407,7 +411,13 @@ def test_tls_client_auth_absent_is_refused_by_the_schema(tmp_path: Path) -> None
     """`chart/ci/values.yaml` states `clientAuth: "off"`, so absence is made
     here by rendering WITHOUT that baseline — the same bare render an adopter
     who never set the key performs."""
-    values = overlay("tls:\n  enabled: true\n", tmp_path)
+    # `projectValidation` is stated so the root's own `required` (memory M3)
+    # is not the first refusal helm prints.
+    values = overlay(
+        'tls:\n  enabled: true\nprojectValidation:\n  mode: "counting"\n'
+        '  orgGrants: "counting"\n',
+        tmp_path,
+    )
     assert_schema_refuses_client_auth(
         helm("template", "memory-db", str(CHART), "--values", str(values))
     )
@@ -431,7 +441,32 @@ def lint(chart: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_a_bare_lint_refuses_the_missing_tls_enabled() -> None:
+PROJECT_VALIDATION_STATED = 'projectValidation:\n  mode: "counting"\n  orgGrants: "counting"\n'
+
+
+def chart_with_project_validation(tmp_path: Path) -> Path:
+    """A copy of the chart whose `values.yaml` states `projectValidation`, so a
+    bare lint of it is missing the `tls` keys alone. memory M3 made the root
+    require `projectValidation` too, and the two `tls` cases below are about
+    `tls`, not about which root key helm happens to print first."""
+    copy = tmp_path / "chart"
+    shutil.copytree(CHART, copy)
+    values = copy / "values.yaml"
+    values.write_text(values.read_text() + "\n" + PROJECT_VALIDATION_STATED)
+    return copy
+
+
+def test_a_bare_lint_names_the_missing_project_validation() -> None:
+    """memory M3 (MO17 (a)): `values.yaml` ships no `projectValidation`, and the
+    root requires it, so a bare lint names it."""
+    result = lint(CHART)
+    assert result.returncode != 0, result.stdout
+    combined = result.stdout + result.stderr
+    assert "values don't meet the specifications of the schema" in combined, combined
+    assert "projectValidation" in combined, combined
+
+
+def test_a_bare_lint_refuses_the_missing_tls_enabled(tmp_path: Path) -> None:
     """A bare `helm lint --strict .`, no `-f` at all — what an adopter who has
     not yet read `chart/ci/values.yaml` runs. `values.yaml` ships no default
     for `tls.enabled`, so this is the SHAPE OF THE SCHEMA'S OWN CONTRIBUTION:
@@ -442,7 +477,7 @@ def test_a_bare_lint_refuses_the_missing_tls_enabled() -> None:
     test's own mutation check — the case stays red either way (see there for
     why), so what it proves is the MESSAGE this schema keyword buys.
     """
-    result = lint(CHART)
+    result = lint(chart_with_project_validation(tmp_path))
     assert result.returncode != 0, result.stdout
     combined = result.stdout + result.stderr
     # THE STABLE WRAPPER, never the per-leaf phrase: measured identically on
@@ -488,8 +523,7 @@ def test_dropping_tls_required_degrades_the_bare_lint_message(tmp_path: Path) ->
     A fresh copy of the WHOLE chart, because `-f` cannot replace
     `values.schema.json` itself — only editing the file on disk can.
     """
-    copy = tmp_path / "chart"
-    shutil.copytree(CHART, copy)
+    copy = chart_with_project_validation(tmp_path)
     schema = json.loads((copy / "values.schema.json").read_text())
     schema["properties"]["tls"]["required"] = []
     (copy / "values.schema.json").write_text(json.dumps(schema))
@@ -835,7 +869,7 @@ TYPED_ON_PURPOSE: dict[str, dict[str, Any]] = {
 # `server.limits` are `type: object`. project-db shipped it first; iam-db and
 # memory-db joined on purpose, so the three census tables agree.
 BLOCKS_ON_PURPOSE: dict[str, dict[str, Any]] = {
-    "": {"required": ["server"]},
+    "": {"required": ["projectValidation", "server"]},
     "database": {
         "type": "object",
         "required": [
@@ -852,6 +886,7 @@ BLOCKS_ON_PURPOSE: dict[str, dict[str, Any]] = {
             "clientAuth",
         ],
     },
+    "projectValidation": {"type": "object", "required": ["mode", "orgGrants"]},
     "server": {"type": "object", "required": ["limits"]},
     "server.limits": {
         "type": "object",

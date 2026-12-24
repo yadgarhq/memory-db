@@ -9,7 +9,11 @@
 #![allow(dead_code)]
 
 use sqlx::{Connection, PgPool};
+use yadgar_memory_db::project_arm::ProjectArm;
 use yadgar_memory_db::{schema, service::MemoryDb};
+
+/// Scopes, requests and row helpers for the M3 RPC suites.
+pub mod memory;
 
 /// The prefix `.fleet-test-db.json` declares, read from the file rather than
 /// restated, so the guard and the declaration cannot drift apart.
@@ -84,14 +88,39 @@ pub struct World {
 impl World {
     /// A fresh database named `name`, migrated to head through the same
     /// `migrate::pg::apply` call `main` makes.
+    ///
+    /// The PROJECT arm is ON, as a chart stating both `projectValidation`
+    /// knobs `enforcing` turns it on; a test of the arm OFF says so with
+    /// [`World::with_arm`].
     pub async fn fresh(name: &str) -> Self {
-        Self::with_pool_size(name, FIXTURE_POOL_SIZE).await
+        Self::build(name, FIXTURE_POOL_SIZE, ProjectArm::On, None).await
+    }
+
+    /// The same, with the PROJECT arm stated.
+    pub async fn with_arm(name: &str, arm: ProjectArm) -> Self {
+        Self::build(name, FIXTURE_POOL_SIZE, arm, None).await
+    }
+
+    /// One connection, and an acquire ceiling of `ceiling`, so a test can hold
+    /// the whole pool and see who answers first: the caller's deadline or the
+    /// ceiling.
+    pub async fn exhaustible(name: &str, ceiling: std::time::Duration) -> Self {
+        Self::build(name, 2, ProjectArm::On, Some(ceiling)).await
     }
 
     /// The same service against a pool of exactly `max_connections`, for the
     /// tests whose subject is contention: they name their own number, so a
     /// change to the fixture default cannot quietly stop them racing.
     pub async fn with_pool_size(name: &str, max_connections: u32) -> Self {
+        Self::build(name, max_connections, ProjectArm::On, None).await
+    }
+
+    async fn build(
+        name: &str,
+        max_connections: u32,
+        arm: ProjectArm,
+        ceiling: Option<std::time::Duration>,
+    ) -> Self {
         assert_test_db_name(name);
         let mut root = sqlx::PgConnection::connect(&dsn()).await.expect("connect");
         for stmt in [
@@ -107,8 +136,11 @@ impl World {
                 .await
                 .expect("ddl");
         }
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(max_connections)
+        let mut options = sqlx::postgres::PgPoolOptions::new().max_connections(max_connections);
+        if let Some(ceiling) = ceiling {
+            options = options.acquire_timeout(ceiling);
+        }
+        let pool = options
             .connect(&format!("{}/{name}", base()))
             .await
             .expect("pool");
@@ -117,7 +149,7 @@ impl World {
                 .await
                 .expect("migrate");
         Self {
-            db: MemoryDb::new(pool.clone()),
+            db: MemoryDb::new(pool.clone(), arm),
             pool,
             applied,
         }
@@ -294,6 +326,15 @@ pub fn boot_cleartext_env(db_name: &str, password_file: &Path) -> Vec<(String, S
         // listener still refuses to boot without a stated client-auth mode,
         // and `off` is the only mode a cleartext listener accepts.
         ("LISTEN_TLS_CLIENT_AUTH".to_string(), "off".to_string()),
+        // The PROJECT read arm's two knobs (MO17 (a)); no default in the binary.
+        (
+            "PROJECT_VALIDATION_MODE".to_string(),
+            "counting".to_string(),
+        ),
+        (
+            "PROJECT_VALIDATION_ORG_GRANTS".to_string(),
+            "counting".to_string(),
+        ),
         // THE FIVE LISTENER LIMITS (ADR-1006, yaadgaar #218). The library has no
         // default for any of them, so the binary refuses to boot when one is
         // absent. These are the chart's shipped defaults.

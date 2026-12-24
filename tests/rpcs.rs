@@ -1,12 +1,12 @@
-//! M2 serves `MemoryDbService` and implements none of it: every one of the six
-//! RPCs answers `UNIMPLEMENTED` until M3 and M4 land.
+//! M3 serves `CreateMemory` and the three reads; `UpdateMemory` and
+//! `DeleteMemory` answer `UNIMPLEMENTED` until M4.
 //!
 //! **OVER THE WIRE, AND WITH THE SERVICE'S OWN MESSAGE.** A server that never
-//! registered `MemoryDbService` also answers `UNIMPLEMENTED` for every path, so the
-//! status alone would pass against a binary that serves nothing. Each case
-//! therefore also asserts the message the stub writes, which names the RPC.
-//!
-//! No engine is involved: the pool is lazy and the stubs never touch it.
+//! registered `MemoryDbService` also answers `UNIMPLEMENTED` for every path, so
+//! the status alone would pass against a binary that serves nothing. Each stub
+//! case therefore also asserts the message the stub writes, which names the
+//! RPC. The four served RPCs are sent no scope, so each answers its own
+//! refusal before the lazy pool is touched.
 
 use std::time::Duration;
 
@@ -20,6 +20,7 @@ use tonic_prost::ProstCodec;
 use yadgar_memory_db::boot;
 use yadgar_memory_db::pb::yadgar::memory::v1::memory_db_service_server::MemoryDbServiceServer;
 use yadgar_memory_db::pb::yadgar::memory::v1::*;
+use yadgar_memory_db::project_arm::ProjectArm;
 use yadgar_memory_db::service::MemoryDb;
 
 const LIMIT_VARS: [(&str, &str); 5] = [
@@ -46,7 +47,10 @@ async fn serve() -> Channel {
     let port = listener.local_addr().expect("addr").port();
     let router = boot::server(None, &limits)
         .expect("cleartext server")
-        .add_service(MemoryDbServiceServer::new(MemoryDb::new(pool)));
+        .add_service(MemoryDbServiceServer::new(MemoryDb::new(
+            pool,
+            ProjectArm::Off,
+        )));
     tokio::spawn(async move {
         let _ = router
             .serve_with_incoming(TcpListenerStream::new(listener))
@@ -87,16 +91,20 @@ fn assert_stub(rpc: &str, status: &tonic::Status) {
 }
 
 #[tokio::test]
-async fn every_memory_db_service_rpc_answers_unimplemented() {
+async fn update_and_delete_answer_unimplemented_and_the_rest_are_served() {
     let channel = serve().await;
-    let cases = [
+    assert_stub(
+        "UpdateMemory",
+        &call(&channel, "UpdateMemory", UpdateMemoryRequest::default()).await,
+    );
+    assert_stub(
+        "DeleteMemory",
+        &call(&channel, "DeleteMemory", DeleteMemoryRequest::default()).await,
+    );
+    let served = [
         (
             "CreateMemory",
             call(&channel, "CreateMemory", CreateMemoryRequest::default()).await,
-        ),
-        (
-            "UpdateMemory",
-            call(&channel, "UpdateMemory", UpdateMemoryRequest::default()).await,
         ),
         (
             "GetMemory",
@@ -112,16 +120,12 @@ async fn every_memory_db_service_rpc_answers_unimplemented() {
             .await,
         ),
         (
-            "DeleteMemory",
-            call(&channel, "DeleteMemory", DeleteMemoryRequest::default()).await,
-        ),
-        (
             "ListMemories",
             call(&channel, "ListMemories", ListMemoriesRequest::default()).await,
         ),
     ];
-    assert_eq!(cases.len(), 6, "MemoryDbService declares six RPCs");
-    for (rpc, status) in &cases {
-        assert_stub(rpc, status);
+    for (rpc, status) in &served {
+        assert_eq!(status.code(), Code::InvalidArgument, "{rpc}: {status:?}");
+        assert!(status.message().contains("scope"), "{rpc}: {status:?}");
     }
 }
