@@ -1,12 +1,9 @@
-//! M3 serves `CreateMemory` and the three reads; `UpdateMemory` and
-//! `DeleteMemory` answer `UNIMPLEMENTED` until M4.
+//! M4 serves all six RPCs of `MemoryDbService`.
 //!
 //! **OVER THE WIRE, AND WITH THE SERVICE'S OWN MESSAGE.** A server that never
-//! registered `MemoryDbService` also answers `UNIMPLEMENTED` for every path, so
-//! the status alone would pass against a binary that serves nothing. Each stub
-//! case therefore also asserts the message the stub writes, which names the
-//! RPC. The four served RPCs are sent no scope, so each answers its own
-//! refusal before the lazy pool is touched.
+//! registered `MemoryDbService` answers `UNIMPLEMENTED` for every path, so
+//! each RPC is sent no scope and must answer memory-db's own scope refusal,
+//! before the lazy pool is touched.
 
 use std::time::Duration;
 
@@ -81,27 +78,18 @@ where
         .expect_err(rpc)
 }
 
-fn assert_stub(rpc: &str, status: &tonic::Status) {
-    assert_eq!(status.code(), Code::Unimplemented, "{rpc}: {status:?}");
-    assert!(
-        status.message().contains(&format!("MemoryDbService.{rpc}")),
-        "{rpc}: the message must come from memory-db's own stub, got {:?}",
-        status.message()
-    );
-}
-
 #[tokio::test]
-async fn update_and_delete_answer_unimplemented_and_the_rest_are_served() {
+async fn every_rpc_is_served() {
     let channel = serve().await;
-    assert_stub(
-        "UpdateMemory",
-        &call(&channel, "UpdateMemory", UpdateMemoryRequest::default()).await,
-    );
-    assert_stub(
-        "DeleteMemory",
-        &call(&channel, "DeleteMemory", DeleteMemoryRequest::default()).await,
-    );
     let served = [
+        (
+            "UpdateMemory",
+            call(&channel, "UpdateMemory", UpdateMemoryRequest::default()).await,
+        ),
+        (
+            "DeleteMemory",
+            call(&channel, "DeleteMemory", DeleteMemoryRequest::default()).await,
+        ),
         (
             "CreateMemory",
             call(&channel, "CreateMemory", CreateMemoryRequest::default()).await,

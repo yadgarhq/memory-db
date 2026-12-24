@@ -6,8 +6,8 @@
 //!
 //! It runs on PostgreSQL 17 or later and on nothing else (ADR-1638). M2 of
 //! `plans/the-memory-module.md` built boot, TLS and the schema; M3 serves
-//! `CreateMemory` and the three reads. `UpdateMemory` and `DeleteMemory`
-//! answer `UNIMPLEMENTED` until M4.
+//! `CreateMemory` and the three reads; M4 serves `UpdateMemory` and
+//! `DeleteMemory`, owner-only compare-and-set writes.
 
 #![forbid(unsafe_code)]
 

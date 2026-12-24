@@ -1,4 +1,4 @@
-//! `CreateMemory`. `UpdateMemory` and `DeleteMemory` are M4.
+//! `CreateMemory`; `UpdateMemory` and `DeleteMemory` are in [`cas`].
 //!
 //! One RPC is one transaction (D5), and the D9 claim is taken inside it with
 //! `yadgar-store`'s ADR-1620 unit on PostgreSQL (`idem::pg`, MQ9 (a)), so a
@@ -18,6 +18,8 @@ use crate::service::MemoryDb;
 use crate::sql::{internal, scope_of};
 use crate::txn;
 
+mod cas;
+mod mask;
 mod payload;
 pub mod validate;
 

@@ -71,3 +71,41 @@ async fn expiry_holds_whichever_arm_would_reach_the_row() {
         assert_eq!(world.get(&s, &id).await.unwrap_err().code(), Code::NotFound);
     }
 }
+
+/// ADR-1637 on the write side: an expired memory answers as a missing one,
+/// with the CAS text, and is not written.
+#[tokio::test]
+async fn an_expired_record_refuses_update_and_delete_with_the_missing_id_text() {
+    let world = World::fresh("memory_db_expiry_writes").await;
+    let id = world.created(&s1(), until(3_600)).await;
+    world
+        .set(&id, "valid_until = now() - INTERVAL '1 second'")
+        .await;
+    let before = world.row_text(&id).await;
+    let (update_missing, delete_missing) = world.missing_id_refusal(&s1()).await;
+    let status = world
+        .update(
+            &s1(),
+            &id,
+            1,
+            Memory {
+                content: "c2".into(),
+                ..Default::default()
+            },
+            &["content"],
+        )
+        .await
+        .expect_err("expired");
+    assert_eq!(status.code(), Code::FailedPrecondition);
+    assert_eq!(status.message(), update_missing);
+    // Not even an update that would move valid_until back into the future.
+    let status = world
+        .update(&s1(), &id, 1, until(86_400), &["valid_until"])
+        .await
+        .expect_err("expired");
+    assert_eq!(status.message(), update_missing);
+    let status = world.delete(&s1(), &id, 1).await.expect_err("expired");
+    assert_eq!(status.code(), Code::FailedPrecondition);
+    assert_eq!(status.message(), delete_missing);
+    assert_eq!(world.row_text(&id).await, before, "the row is unchanged");
+}

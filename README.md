@@ -12,10 +12,12 @@ memory module), ADR-1638 (PostgreSQL). The build plan is
 
 ## What this release serves
 
-Stage M2 of the plan: boot, TLS, the schema and the chart. **Every one of the six
-`MemoryDbService` RPCs answers `UNIMPLEMENTED`**, naming the RPC. M3 serves
-`CreateMemory`, `GetMemory`, `BatchGetMemories` and `ListMemories`; M4
-`UpdateMemory` and `DeleteMemory`.
+Stages M2 to M4 of the plan: boot, TLS, the schema and the chart (M2);
+`CreateMemory`, `GetMemory`, `BatchGetMemories` and `ListMemories` (M3);
+`UpdateMemory` and `DeleteMemory` (M4). All six `MemoryDbService` RPCs are
+served. Update and delete are compare-and-set on `expect_version`, by the
+owner only, whatever the visibility; a deleted or expired memory refuses
+both with the same text as a missing one.
 
 | Migration | Name                 | What it does                                                                                                                                 |
 | --------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |

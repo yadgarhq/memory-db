@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use prost_types::FieldMask;
 use tonic::{Request, Status};
 use yadgar_memory_db::pb::yadgar::common::v1::{
     Idempotency, InheritedSetting, Meta, Scope, ScopeProjectClass, SettingValue, Visibility,
@@ -160,6 +161,110 @@ impl World {
             }))
             .await
             .map(|r| r.into_inner())
+    }
+
+    /// `UpdateMemory` with `key`, `expect_version`, `memory` and `paths`.
+    pub async fn update_keyed(
+        &self,
+        scope: &Scope,
+        id: &str,
+        expect_version: u64,
+        memory: Memory,
+        paths: &[&str],
+        key: &str,
+    ) -> Result<UpdateMemoryResponse, Status> {
+        self.db
+            .update_memory(Request::new(UpdateMemoryRequest {
+                idempotency: Some(Idempotency { key: key.into() }),
+                scope: Some(scope.clone()),
+                id: id.into(),
+                expect_version,
+                memory: Some(memory),
+                update_mask: Some(FieldMask {
+                    paths: paths.iter().map(|p| (*p).to_string()).collect(),
+                }),
+            }))
+            .await
+            .map(|r| r.into_inner())
+    }
+
+    /// The same, with a fresh key.
+    pub async fn update(
+        &self,
+        scope: &Scope,
+        id: &str,
+        expect_version: u64,
+        memory: Memory,
+        paths: &[&str],
+    ) -> Result<UpdateMemoryResponse, Status> {
+        self.update_keyed(scope, id, expect_version, memory, paths, &fresh_key())
+            .await
+    }
+
+    /// `DeleteMemory` with `key`.
+    pub async fn delete_keyed(
+        &self,
+        scope: &Scope,
+        id: &str,
+        expect_version: u64,
+        key: &str,
+    ) -> Result<DeleteMemoryResponse, Status> {
+        self.db
+            .delete_memory(Request::new(DeleteMemoryRequest {
+                idempotency: Some(Idempotency { key: key.into() }),
+                scope: Some(scope.clone()),
+                id: id.into(),
+                expect_version,
+            }))
+            .await
+            .map(|r| r.into_inner())
+    }
+
+    /// The same, with a fresh key.
+    pub async fn delete(
+        &self,
+        scope: &Scope,
+        id: &str,
+        expect_version: u64,
+    ) -> Result<DeleteMemoryResponse, Status> {
+        self.delete_keyed(scope, id, expect_version, &fresh_key())
+            .await
+    }
+
+    /// The refusal text for an id no row has: what every CAS refusal must
+    /// read as, on both write RPCs.
+    pub async fn missing_id_refusal(&self, scope: &Scope) -> (String, String) {
+        let missing = "yadgar:memory:00000000-0000-7000-8000-000000000000";
+        let update = self
+            .update(scope, missing, 1, c1(), &["content"])
+            .await
+            .expect_err("no row has this id");
+        let delete = self
+            .delete(scope, missing, 1)
+            .await
+            .expect_err("no row has this id");
+        assert_eq!(update.code(), tonic::Code::FailedPrecondition);
+        assert_eq!(delete.code(), tonic::Code::FailedPrecondition);
+        (update.message().to_string(), delete.message().to_string())
+    }
+
+    /// The whole row of `id` as text, read past every predicate, so a test
+    /// can say a refused write left it unchanged.
+    pub async fn row_text(&self, id: &str) -> String {
+        sqlx::query_scalar("SELECT row_to_json(m)::TEXT FROM memory m WHERE id = $1")
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await
+            .expect("row")
+    }
+
+    /// Whether `id`'s `deleted_at` is set, read past every predicate.
+    pub async fn is_tombstoned(&self, id: &str) -> bool {
+        sqlx::query_scalar("SELECT deleted_at IS NOT NULL FROM memory WHERE id = $1")
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await
+            .expect("deleted_at")
     }
 
     /// Rows in `memory`, whatever their state.

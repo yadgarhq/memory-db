@@ -106,17 +106,39 @@ fn text(scope: &Scope, memory: &Memory, meta: &Meta) -> Result<(), Status> {
         no_nul("memory.tags", tag)?;
     }
     no_nul("memory.meta.team_id", &meta.team_id)?;
-    let optional = [
-        ("memory.source_path", &memory.source_path, 1024),
-        ("memory.provenance_agent", &memory.provenance_agent, 64),
-    ];
-    for (field, value, max) in optional {
-        if let Some(value) = value {
-            no_nul(field, value)?;
-            width(field, value, max)?;
-        }
+    bounded("memory.source_path", memory.source_path.as_deref(), 1024)?;
+    bounded(
+        "memory.provenance_agent",
+        memory.provenance_agent.as_deref(),
+        64,
+    )?;
+    anchor_reason(memory.anchor_reason.as_deref())?;
+    width("memory.meta.team_id", &meta.team_id, 64)?;
+    scope_widths(scope)
+}
+
+/// The scope strings every write stores or claims under, against their
+/// columns' widths. Shared with `UpdateMemory` and `DeleteMemory`, which run
+/// it before the claim: an oversize value would otherwise reach the claim
+/// table and answer `INTERNAL`.
+pub fn scope_widths(scope: &Scope) -> Result<(), Status> {
+    width("scope.user_id", &scope.user_id, 64)?;
+    width("scope.project_id", &scope.project_id, 255)
+}
+
+/// An optional `VARCHAR(max)` value: no NUL, and at most `max` characters.
+/// Shared with `UpdateMemory`'s masked values.
+pub fn bounded(field: &str, value: Option<&str>, max: usize) -> Result<(), Status> {
+    if let Some(value) = value {
+        no_nul(field, value)?;
+        width(field, value, max)?;
     }
-    if let Some(reason) = &memory.anchor_reason {
+    Ok(())
+}
+
+/// `anchor_reason`: no NUL, and at most 1,024 BYTES (ADR-1637).
+pub fn anchor_reason(reason: Option<&str>) -> Result<(), Status> {
+    if let Some(reason) = reason {
         no_nul("memory.anchor_reason", reason)?;
         if reason.len() > MAX_ANCHOR_REASON_BYTES {
             return Err(Status::invalid_argument(format!(
@@ -125,9 +147,7 @@ fn text(scope: &Scope, memory: &Memory, meta: &Meta) -> Result<(), Status> {
             )));
         }
     }
-    width("memory.meta.team_id", &meta.team_id, 64)?;
-    width("scope.user_id", &scope.user_id, 64)?;
-    width("scope.project_id", &scope.project_id, 255)
+    Ok(())
 }
 
 /// A `VARCHAR(n)` column's width, in characters as PostgreSQL counts them.
@@ -201,7 +221,7 @@ fn team_rule(scope: &Scope, visibility: Visibility, team_id: &str) -> Result<(),
 /// A `google.protobuf.Timestamp` as (seconds, microseconds), refused when it
 /// is malformed or outside what the column holds. Sub-microsecond precision
 /// is dropped, as PostgreSQL would.
-fn valid_until(t: &prost_types::Timestamp) -> Result<(i64, i64), Status> {
+pub fn valid_until(t: &prost_types::Timestamp) -> Result<(i64, i64), Status> {
     if !(0..1_000_000_000).contains(&t.nanos) || !(MIN_SECONDS..=MAX_SECONDS).contains(&t.seconds) {
         return Err(Status::invalid_argument(
             "memory.valid_until is not a timestamp between 0001-01-01 and 9999-12-31",
