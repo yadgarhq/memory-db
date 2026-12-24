@@ -138,6 +138,22 @@ second name would mount a Secret nothing writes.
       "SQL, set `database.create: false` and keep the endpoint in `database.host`."))
       (toJson $host)) }}
 {{- end }}
+{{- /*
+THE CLUSTER'S NAME MUST NOT BE THE CHART'S SERVICEACCOUNT NAME. CloudNativePG adopts an
+existing ServiceAccount named after the Cluster, and its instance and initdb pods do not
+set `automountServiceAccountToken` themselves. `templates/serviceaccount.yaml` renders
+`{{ .Chart.Name }}` with the token off, so a Cluster of that name gets pods with no API
+token: the instance manager cannot reach the API server and the Cluster never bootstraps.
+*/ -}}
+{{- if eq $cluster .Chart.Name }}
+{{- fail (printf (join "" (list
+      "memory-db: `database.create` is true and `database.host` %s names a Cluster %s, which is "
+      "also the name of this chart's ServiceAccount (token mounting off). CloudNativePG adopts a "
+      "ServiceAccount named after its Cluster, its pods set no token mount of their own, and "
+      "the Cluster never bootstraps. Name the Cluster something else: set `database.host` to "
+      "`memory-db-pg-rw` and `database.passwordSecret` to `memory-db-pg-app`."))
+      (toJson $host) (toJson $cluster)) }}
+{{- end }}
 {{- if ne (toString .Values.database.passwordSecret) (printf "%s-app" $cluster) }}
 {{- fail (printf (join "" (list
       "memory-db: `database.create` is true, so CloudNativePG writes the database owner's "

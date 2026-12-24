@@ -37,8 +37,12 @@ database:
   #
   # `<cluster>-rw` is the read-write Service CloudNativePG creates for a
   # `Cluster` named `<cluster>`. With `create` below true the chart creates that
-  # Cluster and names it from this key with the `-rw` removed.
-  host: memory-db-rw
+  # Cluster and names it from this key with the `-rw` removed. The default
+  # names the Cluster `memory-db-pg`, never `memory-db`: that is the chart's
+  # ServiceAccount name, CloudNativePG adopts a ServiceAccount named after its
+  # Cluster, and that account has its token mount off. A render check refuses
+  # the collision.
+  host: memory-db-pg-rw
   port: 5432
   name: memory
   user: memory
@@ -47,7 +51,7 @@ database:
   # database it bootstraps, with `username` and `password` keys, so with
   # `create` true this must be `<cluster>-app`; a render check refuses another
   # name.
-  passwordSecret: memory-db-app
+  passwordSecret: memory-db-pg-app
 
   # HOW TLS IS NEGOTIATED to the engine, and how far the engine's identity is
   # checked: libpq's `sslmode`. One of: disable, allow, prefer, require,

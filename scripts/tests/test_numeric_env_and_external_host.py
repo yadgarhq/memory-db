@@ -642,3 +642,36 @@ def test_the_grace_period_pre_stop_sleep_and_skew_render_through_int64(site):
     renders = re.findall(any_render, DEPLOYMENT.read_text(), re.M)
     assert len(renders) == 1, f"{site}: expected one render line in deployment.yaml, found {renders!r}"
     assert re.fullmatch(cast, renders[0]), f"{site}: {renders[0].strip()!r} is not cast through int64"
+
+
+# --- the Cluster name must not be the chart's ServiceAccount name -------------
+# CloudNativePG adopts an existing ServiceAccount named after the Cluster, and its
+# pods do not set automount themselves, so the chart's own ServiceAccount (token
+# off) starves the instance manager and the Cluster never bootstraps.
+
+
+def test_the_shipped_defaults_name_a_cluster_that_is_not_the_chart_name(tmp_path):
+    result = render(write(tmp_path, {}), *CNPG, "--set", "database.create=true")
+    assert result.returncode == 0, result.stderr
+    docs = [d for d in yaml.safe_load_all(result.stdout) if d]
+    clusters = [d["metadata"]["name"] for d in docs if d["kind"] == "Cluster"]
+    accounts = [d["metadata"]["name"] for d in docs if d["kind"] == "ServiceAccount"]
+    assert clusters == ["memory-db-pg"]
+    assert accounts == ["memory-db"]
+    values = yaml.safe_load((CHART / "values.yaml").read_text())["database"]
+    assert values["host"] == "memory-db-pg-rw"
+    assert values["passwordSecret"] == "memory-db-pg-app"
+
+
+def test_create_true_with_a_cluster_named_after_the_chart_is_refused(tmp_path):
+    body = {"database": {"host": "memory-db-rw", "create": True, "passwordSecret": "memory-db-app"}}
+    result = render(write(tmp_path, body), *CNPG)
+    assert result.returncode != 0, "rendered a Cluster named like the chart's ServiceAccount"
+    assert "ServiceAccount" in result.stderr, result.stderr
+    assert "memory-db-pg-rw" in result.stderr, result.stderr  # names the fix
+
+
+def test_create_false_with_the_old_host_still_renders(tmp_path):
+    body = {"database": {"host": "memory-db-rw", "create": False}}
+    result = render(write(tmp_path, body))
+    assert result.returncode == 0, result.stderr
