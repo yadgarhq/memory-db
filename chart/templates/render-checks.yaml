@@ -622,6 +622,41 @@ template trace that names no key.
       "memory-db: `database.instance` must be a map while `database.create` is true, and is %s (%s). "
       "The chart renders the PostgreSQL Cluster's image, TLS, storage and resources from its keys."))
       (kindOf $instance) (toJson $instance)) }}
+{{- else }}
+{{- /*
+MEMORY M24 (ADR-1821): the two lists the Cluster's preload and the `Database`'s
+extensions render from. The schema leaves both untyped (ADR-0847: render checks
+own types), and a string here would render one entry per character or die in
+`range` with a trace that names no key. Absent or null reads as empty.
+*/}}
+{{- range $key := list "sharedPreloadLibraries" "extensions" }}
+{{- $names := index $instance $key }}
+{{- $named := kindIs "slice" $names }}
+{{- if $named }}{{- range $names }}{{- if not (and (kindIs "string" .) (ne . "")) }}{{- $named = false }}{{- end }}{{- end }}{{- end }}
+{{- if not (or (kindIs "invalid" $names) $named) }}
+{{- fail (printf (join "" (list
+      "memory-db: `database.instance.%s` must be a list of non-empty names while `database.create` "
+      "is true, and is %s (%s). Write it as a YAML list, for example `[pg_textsearch]`, or `[]` for none."))
+      $key (kindOf $names) (toJson $names)) }}
+{{- end }}
+{{- end }}
+{{- /*
+THE `Database` IS NAMED `<cluster>-<database.name>` (templates/database.yaml), so
+while it renders `database.name` must be one DNS-1123 label: lowercase letters,
+digits and `-`, starting and ending with a letter or digit. At most 63, PostgreSQL's
+identifier limit, past which the engine truncates the name. Only while the object
+renders: with `database.create: false` the name is the adopter's own engine's.
+*/}}
+{{- $dbName := .Values.database.name }}
+{{- if and $instance.extensions (not (and (kindIs "string" $dbName) (le (len $dbName) 63) (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $dbName))) }}
+{{- fail (printf (join "" (list
+      "memory-db: `database.name` must be one DNS-1123 label of at most 63 characters (lowercase "
+      "letters, digits and `-`, starting and ending with a letter or digit) while `database.create` "
+      "is true and `database.instance.extensions` is not empty, because the chart names the "
+      "CloudNativePG Database object `<cluster>-<database.name>`, and it is %s. Rename the "
+      "database, or set `database.instance.extensions: []` and create the extensions yourself."))
+      (toJson $dbName)) }}
+{{- end }}
 {{- end }}
 {{- end }}
 
