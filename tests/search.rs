@@ -14,6 +14,7 @@ use yadgar_memory_db::pb::yadgar::common::v1::{Scope, ScopeProjectClass, Visibil
 use yadgar_memory_db::pb::yadgar::memory::v1::memory_db_service_server::MemoryDbService as _;
 use yadgar_memory_db::pb::yadgar::memory::v1::*;
 use yadgar_memory_db::pb::yadgar::tag::v1::TagIdSet;
+use yadgar_memory_db::project_arm::ProjectArm;
 
 const T3: &str = "yadgar:tag:0192f3c1-8a4e-7c2d-9b11-5f0e7a3d84c8";
 
@@ -146,6 +147,56 @@ async fn a_project_record_of_another_user_matches_under_the_project_arm() {
     assert_eq!(w.ids(request(&s1(), "borrow", 0)).await, [shared]);
 }
 
+/// With the PROJECT arm OFF (either `projectValidation` knob `counting`), a
+/// PROJECT record reads as owner-only: search follows the service's arm, never
+/// a hard-coded one.
+#[tokio::test]
+async fn a_project_record_of_another_user_does_not_match_with_the_arm_off() {
+    let w = World::with_arm("memory_db_search_project_arm_off", ProjectArm::Off).await;
+    let u2 = scope(U2, P_A, ScopeProjectClass::Org);
+    let shared = w
+        .created(
+            &u2,
+            with_visibility(text("borrow shared", &[]), Visibility::Project, ""),
+        )
+        .await;
+    assert!(w.ids(request(&s1(), "borrow", 0)).await.is_empty());
+    assert_eq!(
+        w.ids(request(&u2, "borrow", 0)).await,
+        [shared],
+        "the owner still reads it"
+    );
+}
+
+/// The PROJECT arm is pinned to `scope.project_id`, not to the read set: a
+/// PROJECT record of another user in `P_B` does not match a caller whose read
+/// set is `{P_A, P_B}` and whose project is `P_A`.
+#[tokio::test]
+async fn a_project_record_in_another_project_of_the_read_set_does_not_match() {
+    let w = World::fresh("memory_db_search_project_pinned").await;
+    let u2_b = scope(U2, P_B, ScopeProjectClass::Org);
+    w.created(
+        &u2_b,
+        with_visibility(text("borrow in b", &[]), Visibility::Project, ""),
+    )
+    .await;
+    let reader = Scope {
+        project_ids: vec![P_A.into(), P_B.into()],
+        ..s1()
+    };
+    assert!(w.ids(request(&reader, "borrow", 0)).await.is_empty());
+    let in_b = Scope {
+        project_id: P_B.into(),
+        project_ids: vec![P_A.into(), P_B.into()],
+        ..s1()
+    };
+    assert_eq!(
+        w.ids(request(&in_b, "borrow", 0)).await.len(),
+        1,
+        "the control: a member of P_B reads it"
+    );
+}
+
 #[tokio::test]
 async fn an_excluded_id_is_not_returned() {
     let w = World::fresh("memory_db_search_exclude").await;
@@ -216,6 +267,18 @@ async fn the_snippet_is_at_most_1024_bytes_of_valid_utf8() {
     );
     assert!(std::str::from_utf8(snippet.as_bytes()).is_ok());
     assert!(content.starts_with(snippet.as_str()));
+}
+
+/// All ASCII, so every byte is a boundary: the snippet is exactly 1,024 bytes.
+#[tokio::test]
+async fn an_ascii_snippet_is_exactly_1024_bytes() {
+    let w = World::fresh("memory_db_search_snippet_ascii").await;
+    let content = format!("borrow {}", "a".repeat(5_000 - 7));
+    assert_eq!(content.len(), 5_000);
+    w.created(&s1(), text(&content, &[])).await;
+    let hits = w.search(request(&s1(), "borrow", 0)).await.expect("search");
+    assert_eq!(hits[0].snippet.len(), 1024);
+    assert_eq!(hits[0].snippet, content[..1024]);
 }
 
 #[tokio::test]
@@ -323,6 +386,22 @@ async fn out_of_contract_requests_are_invalid_argument() {
         ("an empty query", request(&s1(), "", 0)),
         ("a 4,097-byte query", request(&s1(), &"q".repeat(4097), 0)),
         ("a U+0000 in the query", request(&s1(), "bor\0row", 0)),
+        (
+            "a U+0000 in an excluded id",
+            SearchMemoriesRequest {
+                exclude_ids: vec!["yadgar:memory:\0x".into()],
+                ..request(&s1(), "borrow", 0)
+            },
+        ),
+        (
+            "a U+0000 in a tag set",
+            SearchMemoriesRequest {
+                require_tags: vec![TagIdSet {
+                    ids: vec!["yadgar:tag:\0x".into()],
+                }],
+                ..request(&s1(), "borrow", 0)
+            },
+        ),
         (
             "33 tag sets",
             SearchMemoriesRequest {

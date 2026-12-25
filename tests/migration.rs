@@ -303,8 +303,8 @@ async fn migration_3_builds_a_bm25_index_on_content_in_english() {
     assert!(def.contains("(content)"), "{def}");
 }
 
-/// The migration never creates the extension: the chart does (ADR-1821). On
-/// No migration's SQL holds `CREATE EXTENSION`.
+/// No migration creates the extension: the chart does (ADR-1821). No
+/// migration's SQL holds `CREATE EXTENSION`.
 #[test]
 fn migration_3_does_not_create_the_extension() {
     let set = yadgar_memory_db::schema::migrations().expect("set");
