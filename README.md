@@ -14,15 +14,18 @@ memory module), ADR-1638 (PostgreSQL). The build plan is
 
 Stages M2 to M4 of the plan: boot, TLS, the schema and the chart (M2);
 `CreateMemory`, `GetMemory`, `BatchGetMemories` and `ListMemories` (M3);
-`UpdateMemory` and `DeleteMemory` (M4). All six `MemoryDbService` RPCs are
-served. Update and delete are compare-and-set on `expect_version`, by the
-owner only, whatever the visibility; a deleted or expired memory refuses
-both with the same text as a missing one.
+`UpdateMemory` and `DeleteMemory` (M4); `SearchMemories`, the BM25 arm on
+pg_textsearch (M11). All seven `MemoryDbService` RPCs are served. Update and
+delete are compare-and-set on `expect_version`, by the owner only, whatever the
+visibility; a deleted or expired memory refuses both with the same text as a
+missing one. `SearchMemories` reads through the same predicate as the other
+reads, scores with `-(content <@> q)` (ADR-1825) and writes nothing.
 
-| Migration | Name                 | What it does                                                                                                                                 |
-| --------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1         | `create_memory`      | The memory row: `Meta` columns, `content TEXT`, `tags JSONB` (tag ids, ADR-1796), `heat`, `stability`, `anchor_reason` at most 1,024 bytes   |
-| 2         | `memory_write_claim` | The idempotency claim table, in `yadgar-store`'s PostgreSQL claim-unit shape (ADR-1620); `idem_key` is `VARCHAR(255)`, fingerprints 32 bytes |
+| Migration | Name                  | What it does                                                                                                                                 |
+| --------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1         | `create_memory`       | The memory row: `Meta` columns, `content TEXT`, `tags JSONB` (tag ids, ADR-1796), `heat`, `stability`, `anchor_reason` at most 1,024 bytes   |
+| 2         | `memory_write_claim`  | The idempotency claim table, in `yadgar-store`'s PostgreSQL claim-unit shape (ADR-1620); `idem_key` is `VARCHAR(255)`, fingerprints 32 bytes |
+| 3         | `memory_bm25_english` | The `bm25` index on `content`, `text_config = 'english'` (ADR-1825). The index only: the chart creates the extension (ADR-1821)              |
 
 Ids and keys are `COLLATE "C"`: byte equality (ADR-1808) and byte order.
 Migrations are appended, never edited; `tests/migrations_frozen.rs` pins each
@@ -46,14 +49,15 @@ succeed.
 
 The engine check runs on a connection of its own, before the pool exists. It
 refuses anything but PostgreSQL 17 or later (ADR-1638): a MariaDB or MySQL server
-is refused with a sentence that names the engine. `yadgar-store` v0.8.13 probes
-capabilities on MariaDB only, so on PostgreSQL the check reads
+is refused with a sentence that names the engine. The check reads
 `server_version_num` and asserts `transactions`, `row-locking` and `json`,
-recording the version it saw.
+recording the version it saw. On the same connection, `yadgar-store` v0.9.0's
+`probe::pg::probe_into` probes `vector` and `fulltext-bm25`.
 
-This release requires `transactions` and `row-locking` — **not** `vector` or
-`fulltext-bm25`, so it boots on PostgreSQL without pgvector or pg_textsearch.
-M11 and M18 add those requirements, after M10 adds the PostgreSQL probe.
+This release requires `transactions`, `row-locking` and `fulltext-bm25` (M11).
+A database without the `pg_textsearch` extension refuses the boot, naming
+`fulltext-bm25`, before any migration runs. The chart creates the extension
+(ADR-1821); no migration does. `vector` is probed and not required until M18.
 
 ## Installing
 
@@ -70,11 +74,18 @@ render check refuses that name. The operator itself is `yadgarhq/platform`'s (P1
 ## Local development
 
 ```bash
-podman run -d --name memorydb -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=ci \
-  -p 5432:5432 postgres:17
-export YADGAR_TEST_PG_DSN='postgres://postgres:ci@127.0.0.1:5432/ci'
+podman run -d --name memorydb -p 5432:5432 --entrypoint sh \
+  ghcr.io/yadgarhq/cnpg-postgresql:<tag>@sha256:<digest> -c \
+  'initdb -D /tmp/pg --auth=trust --encoding=UTF8 --locale=C -U postgres &&
+   echo "host all all 0.0.0.0/0 trust" >> /tmp/pg/pg_hba.conf &&
+   exec postgres -D /tmp/pg -c listen_addresses=* -c shared_preload_libraries=pg_textsearch'
+export YADGAR_TEST_PG_DSN='postgres://postgres:ci@127.0.0.1:5432/postgres'
 cargo test
 ```
+
+The engine needs pg_textsearch preloaded: use the estate's image (ADR-1821),
+not upstream `postgres:17`. Each test creates the extension in its own database,
+so the DSN's user must be a superuser.
 
 The tests read `YADGAR_TEST_PG_DSN` and never `YADGAR_TEST_DSN`, which stays the
 MariaDB DSN for other repositories. They **panic** rather than skip without it.

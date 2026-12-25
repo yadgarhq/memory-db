@@ -4,13 +4,14 @@
 //! on a connection of its own, BEFORE the pool exists, so a wrong engine is a
 //! crash loop and never a pod that accepts traffic and fails queries (D69).
 //!
-//! **WHAT IS ASSERTED, AND WHAT IS NOT PROBED.** `yadgar-store` v0.8.13 probes
-//! capabilities on MariaDB only; the PostgreSQL probe is M10's. So this module
-//! reads the server's identity (`server_version_num`) and ASSERTS the
-//! capabilities that every PostgreSQL 17 has, each recorded as
-//! [`Determination::Asserted`] with the version it saw. It records nothing
-//! about `vector` or `fulltext-bm25`: slice 1 requires neither (plan, Engine and
-//! boot), and M10 adds the probe that will answer both from `pg_extension`.
+//! **WHAT IS ASSERTED, AND WHAT IS PROBED.** This module reads the server's
+//! identity (`server_version_num`) and ASSERTS the capabilities that every
+//! PostgreSQL 17 has, each recorded as [`Determination::Asserted`] with the
+//! version it saw. What identity cannot tell — whether THIS database has the
+//! `vector` and `pg_textsearch` extensions — `yadgar-store`'s
+//! `probe::pg::probe_into` asks on the same connection, recording each as
+//! `Determination::Probed`. M11 requires `fulltext-bm25`; `vector` is
+//! recorded and not yet required (M18).
 
 use sqlx::{Connection, PgConnection};
 use yadgar_store::capability::{Capability, CapabilityReport, CapabilitySet, Determination};
@@ -23,12 +24,16 @@ use super::{probe_connect_options, BootError};
 /// spells it (ADR-1638: PostgreSQL 17 or later).
 pub const MIN_SERVER_VERSION_NUM: i64 = 170_000; // ADR-0569-EXCEPTION(CC): ruled by ADR-1638, not a tunable.
 
-/// What this module needs of its engine in slice 1 (D69).
+/// What this module needs of its engine (D69).
 ///
-/// Not `vector`, not `fulltext-bm25`: M2 boots on a server without either
-/// extension (plan, Engine and boot). M11 adds `fulltext-bm25`, M18 `vector`.
+/// `fulltext-bm25` from M11: `SearchMemories` scores with pg_textsearch, and
+/// migration 3 builds its `bm25` index. Not `vector` until M18.
 pub fn required() -> CapabilitySet {
-    CapabilitySet::from([Capability::Transactions, Capability::RowLocking])
+    CapabilitySet::from([
+        Capability::Transactions,
+        Capability::RowLocking,
+        Capability::FullTextBm25,
+    ])
 }
 
 /// [`required`] as the boot log writes it: comma-separated, in the set's own
@@ -86,7 +91,10 @@ pub fn connect_refusal(config: &PgPoolConfig, source: sqlx::Error) -> BootError 
 }
 
 /// Connect, read the server's identity, refuse anything but PostgreSQL 17 or
-/// later, and return what it offers.
+/// later, probe the two extensions, and return what it offers.
+///
+/// The probe runs OUTSIDE a transaction, on this connection: an absent
+/// extension is a rejected statement, which would abort an enclosing one.
 pub async fn check(config: &PgPoolConfig, secret: &Secret) -> Result<CapabilityReport, BootError> {
     let options = probe_connect_options(config, secret)?;
     let mut conn = PgConnection::connect_with(&options)
@@ -102,39 +110,40 @@ pub async fn check(config: &PgPoolConfig, secret: &Secret) -> Result<CapabilityR
     .fetch_one(&mut conn)
     .await
     .map_err(engine)?;
-    conn.close().await.map_err(engine)?;
     let number: i64 = number.trim().parse().unwrap_or(0);
-    asserted(&observed, number).ok_or(BootError::PostgresTooOld {
+    let mut report = asserted(&observed, number).ok_or(BootError::PostgresTooOld {
         dsn: config.dsn(),
         observed,
         number,
-    })
+    })?;
+    yadgar_store::probe::pg::probe_into(&mut conn, &mut report)
+        .await
+        .map_err(engine)?;
+    conn.close().await.map_err(engine)?;
+    Ok(report)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// M11 requires `fulltext-bm25`; `vector` stays M18's.
     #[test]
-    fn slice_1_requires_neither_vector_nor_bm25() {
+    fn m11_requires_fulltext_bm25_and_not_vector() {
         let required = required();
+        assert!(required.contains(Capability::FullTextBm25));
         assert!(!required.contains(Capability::Vector));
-        assert!(!required.contains(Capability::FullTextBm25));
-        assert_eq!(required_names(), "transactions,row-locking");
+        assert_eq!(required_names(), "transactions,fulltext-bm25,row-locking");
     }
 
+    /// Identity alone never satisfies M11: `fulltext-bm25` is probed, never
+    /// asserted, so an asserted-only report names it as the gap.
     #[test]
-    fn postgresql_17_satisfies_what_slice_1_requires() {
+    fn identity_alone_does_not_satisfy_m11() {
         let report = asserted("17.12", 170_012).expect("17 is supported");
-        report.satisfies(&required()).expect("satisfied");
-        assert!(
-            !report.offers(Capability::Vector),
-            "not probed, never asserted"
-        );
-        assert!(
-            !report.offers(Capability::FullTextBm25),
-            "not probed, never asserted"
-        );
+        assert!(!report.offers(Capability::FullTextBm25), "never asserted");
+        let err = report.satisfies(&required()).expect_err("bm25 is probed");
+        assert!(err.to_string().contains("fulltext-bm25"), "{err}");
     }
 
     /// The boundary, both sides: 17.0 runs, 16.x does not.

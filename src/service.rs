@@ -2,7 +2,8 @@
 //!
 //! One RPC is one transaction (D5), and scope is enforced on every path rather
 //! than trusted from the caller. The operations live next door — `read` for the
-//! three that answer questions, `write` for the three that change a record —
+//! three that answer questions by id or page, `search` for the BM25 search,
+//! `write` for the three that change a record —
 //! because what a handler does HERE is read the caller's deadline, start a
 //! `Call`, hand off, and record what came back.
 
@@ -150,6 +151,22 @@ impl MemoryDbService for MemoryDb {
         call.run(
             async move { self.list(req, deadline).await },
             |r| envelope(r, r.memories.len() as u32),
+            status_name,
+        )
+        .await
+        .map(Response::new)
+    }
+
+    async fn search_memories(
+        &self,
+        request: Request<SearchMemoriesRequest>,
+    ) -> Result<Response<SearchMemoriesResponse>, Status> {
+        let deadline = Deadline::of(&request);
+        let req = request.into_inner();
+        let call = Call::start(SERVICE, "SearchMemories", Kind::Read, tel_scope(&req.scope));
+        call.run(
+            async move { self.search(req, deadline).await },
+            |r| envelope(r, r.hits.len() as u32),
             status_name,
         )
         .await

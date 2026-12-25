@@ -1,6 +1,6 @@
-//! The schema: migrations 1 and 2 (M2 of `plans/the-memory-module.md`), and the
-//! constraints PostgreSQL enforces itself (D82: a contract binds where it is
-//! enforced).
+//! The schema: migrations 1 and 2 (M2 of `plans/the-memory-module.md`),
+//! migration 3's `bm25` index (M11, ADR-1825), and the constraints PostgreSQL
+//! enforces itself (D82: a contract binds where it is enforced).
 //!
 //! Every insert here goes straight to the table. M2 has no RPC that writes a
 //! row, and the point is what the ENGINE refuses, whoever the writer is.
@@ -81,9 +81,9 @@ async fn insert_claim(pool: &PgPool, user: &str, key: &str) -> Result<(), sqlx::
 }
 
 #[tokio::test]
-async fn an_empty_database_boots_to_migration_2_with_both_tables() {
+async fn an_empty_database_boots_to_migration_3_with_both_tables() {
     let w = World::fresh("memory_db_migration_boot").await;
-    assert_eq!(w.applied, 2, "migrations 1-2 apply, and no other");
+    assert_eq!(w.applied, 3, "migrations 1-3 apply, and no other");
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.tables \
          WHERE table_schema = current_schema() AND table_name IN ('memory', 'memory_write') \
@@ -274,5 +274,45 @@ async fn a_second_migrate_applies_nothing() {
     )
     .await
     .expect("migrate again");
-    assert_eq!(again, 2);
+    assert_eq!(again, 3);
+}
+
+/// Migration 3 (M11): a `bm25` index on `content` in the text configuration
+/// ADR-1825 names, `english`, and nothing else on that column.
+#[tokio::test]
+async fn migration_3_builds_a_bm25_index_on_content_in_english() {
+    let w = World::fresh("memory_db_migration_bm25").await;
+    let rows: Vec<(String, String, Option<Vec<String>>, String)> = sqlx::query_as(
+        "SELECT c.relname::text, am.amname::text, c.reloptions::text[], \
+         pg_get_indexdef(c.oid) FROM pg_index i \
+         JOIN pg_class c ON c.oid = i.indexrelid \
+         JOIN pg_am am ON am.oid = c.relam \
+         WHERE i.indrelid = 'memory'::regclass AND am.amname = 'bm25'",
+    )
+    .fetch_all(&w.pool)
+    .await
+    .expect("indexes");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let (name, method, options, def) = &rows[0];
+    assert_eq!(name, "memory_bm25_english");
+    assert_eq!(method, "bm25");
+    assert_eq!(
+        options.as_deref(),
+        Some(&["text_config=english".to_string()][..])
+    );
+    assert!(def.contains("(content)"), "{def}");
+}
+
+/// No migration creates the extension: the chart does (ADR-1821). No
+/// migration's SQL holds `CREATE EXTENSION`.
+#[test]
+fn migration_3_does_not_create_the_extension() {
+    let set = yadgar_memory_db::schema::migrations().expect("set");
+    for m in set.pending_after(0) {
+        assert!(
+            !m.sql.to_ascii_uppercase().contains("CREATE EXTENSION"),
+            "migration {} creates an extension",
+            m.version
+        );
+    }
 }

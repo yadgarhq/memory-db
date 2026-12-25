@@ -1,6 +1,9 @@
 # What this module vendors from yadgarhq/proto (D70). A subset, not the whole
-# set. yadgar/memory/v1 imports yadgar/common/v1, and both are listed so the pair
-# this build compiles is stated here rather than implied by the import graph.
+# set. yadgar/memory/v1 imports yadgar/common/v1 and, from v6.1.0, yadgar/tag/v1
+# (SearchMemoriesRequest.require_tags is a list of yadgar.tag.v1.TagIdSet). All
+# three are listed so the set this build compiles is stated here rather than
+# implied by the import graph.
 # Well-known types are not emitted; protoc supplies them.
 yadgar/common/v1
 yadgar/memory/v1
+yadgar/tag/v1
