@@ -6,31 +6,48 @@
 //! defect is an opaque `INTERNAL`, logged, never echoed.
 
 use tonic::Status;
+use yadgar_store::sqlstate::{self, Contention};
 
 pub fn internal(e: sqlx::Error) -> Status {
     if matches!(e, sqlx::Error::PoolTimedOut) {
         tracing::warn!(error = %e, "memory-db pool exhausted; the caller may retry");
         return Status::unavailable("no connection was free in time — retry");
     }
-    if let sqlx::Error::Database(db) = &e {
-        if contended(db.as_ref()) {
-            tracing::warn!(error = %e, "memory-db lock contention; the caller may retry");
-            return Status::aborted("the write could not be serialised — retry");
-        }
+    if let Some(status) = contended(&e) {
+        tracing::warn!(error = %e, "memory-db lock contention; the caller may retry");
+        return status;
     }
     tracing::error!(error = %e, "memory-db engine error");
     Status::internal("storage error")
 }
 
-/// PostgreSQL's serialisation failure and deadlock (`yadgar_store::sqlstate`
-/// classifies the same two).
-fn contended(db: &dyn sqlx::error::DatabaseError) -> bool {
-    matches!(db.code().as_deref(), Some("40001") | Some("40P01"))
+/// The status of a lock-contention or serialisation error, `None` for any
+/// other. ADR-1616 classes first; the serialisation failure keeps `ABORTED`.
+fn contended(e: &sqlx::Error) -> Option<Status> {
+    if let Some(c) = sqlstate::classify(e) {
+        return Some(contention(c));
+    }
+    serialisation_failure(e).then(|| Status::aborted("the write could not be serialised — retry"))
+}
+
+/// ADR-1616's answer for a contention class, once its retries are spent or
+/// when it has none: `UNAVAILABLE`, the code clients already retry.
+pub fn contention(_class: Contention) -> Status {
+    Status::unavailable("the request met lock contention it could not get past — retry")
+}
+
+/// PostgreSQL's serialisation failure. `sqlstate::classify` answers `None` for
+/// it (store v0.9.0: ADR-1616 rules on a deadlock and a lock timeout only), so
+/// it keeps `ABORTED`. A deadlock (`40P01`) is NOT matched here.
+fn serialisation_failure(e: &sqlx::Error) -> bool {
+    e.as_database_error()
+        .is_some_and(|db| db.code().as_deref() == Some("40001"))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::internal;
+    use super::{contention, internal};
+    use yadgar_store::sqlstate::Contention;
 
     #[derive(Debug)]
     struct Engine(&'static str);
@@ -70,10 +87,20 @@ mod tests {
     }
 
     #[test]
-    fn serialisation_failure_and_deadlock_are_aborted() {
-        for code in ["40001", "40P01"] {
-            let status = internal(sqlx::Error::Database(Box::new(Engine(code))));
-            assert_eq!(status.code(), tonic::Code::Aborted, "{code}");
+    fn a_serialisation_failure_40001_is_aborted() {
+        // `classify` answers `None` for 40001 (store v0.9.0): ADR-1616 rules on
+        // a deadlock and a lock timeout only, so this keeps its status.
+        let status = internal(sqlx::Error::Database(Box::new(Engine("40001"))));
+        assert_eq!(status.code(), tonic::Code::Aborted);
+    }
+
+    #[test]
+    fn a_contention_class_is_unavailable_never_aborted() {
+        // The engine's real 40P01 and 55P03 go through `classify` in
+        // `tests/sqlstate.rs`; `classify` reads a real `PgDatabaseError`, which
+        // a fake cannot be. This pins what a classified class becomes.
+        for class in [Contention::Deadlock, Contention::LockTimeout] {
+            assert_eq!(contention(class).code(), tonic::Code::Unavailable);
         }
     }
 

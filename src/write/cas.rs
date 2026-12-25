@@ -29,29 +29,24 @@
 //! caller cannot tell which, and must not: an answer that told them apart
 //! would report the existence of a record the caller may not see.
 //!
-//! **CONTENTION** (ADR-1616). A deadlock (`40P01`) retries the whole
-//! transaction up to `yadgar_store::sqlstate::DEADLOCK_RETRIES` times inside
-//! the caller's deadline, then answers `UNAVAILABLE`; a lock timeout
-//! (`55P03`) answers `UNAVAILABLE` at once. `sqlstate::classify` decides
-//! which, so this module and every other `-db` agree.
-
-use std::future::Future;
+//! **CONTENTION** (ADR-1616) is `crate::sql::retrying`, the one mapping the
+//! read path shares: a deadlock (`40P01`) retries the whole transaction, a lock
+//! timeout (`55P03`) answers `UNAVAILABLE` at once.
 
 use prost::Message as _;
 use sqlx::types::Json;
 use sqlx::Row as _;
 use tonic::Status;
 use yadgar_dial::Deadline;
-use yadgar_store::idem::{self, Claim, ClaimTable, Claimed, IdemError};
-use yadgar_store::sqlstate::{self, Contention};
+use yadgar_store::idem::{self, Claim, ClaimTable, Claimed};
 
 use super::mask::{self, Field, Mask};
-use super::{payload, validate, CLAIMS};
+use super::{idem_failure, payload, validate, CLAIMS};
 use crate::pb::yadgar::common::v1::{Meta, Scope};
 use crate::pb::yadgar::memory::v1::*;
 use crate::rows::timestamp;
 use crate::service::MemoryDb;
-use crate::sql::{internal, no_nul, scope_of, Builder, LIVE};
+use crate::sql::{engine, internal, no_nul, retrying, scope_of, Builder, Failure, LIVE};
 use crate::txn;
 
 /// What `UpdateMemory` and `DeleteMemory` answer when the compare-and-set
@@ -66,36 +61,6 @@ pub const WRITE_REFUSED: &str = "version mismatch, no such memory in this scope,
 /// The `rpc` each claim records; a key used for another RPC is refused.
 const UPDATE_MEMORY: &str = "UpdateMemory";
 const DELETE_MEMORY: &str = "DeleteMemory";
-
-/// Why one attempt failed: a status to answer, or contention to classify.
-enum Failure {
-    Status(Status),
-    Contended(Contention),
-}
-
-impl From<Status> for Failure {
-    fn from(status: Status) -> Self {
-        Failure::Status(status)
-    }
-}
-
-/// An engine error, classified under ADR-1616 before it becomes a status.
-fn engine(e: sqlx::Error) -> Failure {
-    match sqlstate::classify(&e) {
-        Some(contention) => {
-            tracing::warn!(error = %e, ?contention, "memory-db write met lock contention");
-            Failure::Contended(contention)
-        }
-        None => Failure::Status(internal(e)),
-    }
-}
-
-fn idem_failure(e: IdemError) -> Failure {
-    match e {
-        IdemError::Database(e) => engine(e),
-        other => Failure::Status(super::idem_error(other)),
-    }
-}
 
 fn refused() -> Failure {
     Failure::Status(Status::failed_precondition(WRITE_REFUSED))
@@ -177,31 +142,6 @@ impl<'a> Cas<'a> {
         idem::pg::record(tx, &table, &self.claim, response)
             .await
             .map_err(idem_failure)
-    }
-}
-
-/// Run `attempt` until it answers, retrying a deadlock as ADR-1616 says.
-async fn retrying<T, F, Fut>(deadline: Deadline, mut attempt: F) -> Result<T, Status>
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = Result<T, Failure>>,
-{
-    let mut retries = 0;
-    loop {
-        match attempt().await {
-            Ok(answer) => return Ok(answer),
-            Err(Failure::Status(status)) => return Err(status),
-            Err(Failure::Contended(contention)) => {
-                let spent = deadline.remaining().is_some_and(|left| left.is_zero());
-                if retries < contention.retries() && !spent {
-                    retries += 1;
-                    continue;
-                }
-                return Err(Status::unavailable(
-                    "the write met lock contention it could not get past — retry",
-                ));
-            }
-        }
     }
 }
 
