@@ -562,3 +562,50 @@ async fn adjust_heat_meets_a_lock_timeout_as_unavailable() {
     assert_eq!(status.code(), Code::Unavailable);
     assert_eq!(stored(&world, &id).await.0, 1.0);
 }
+
+#[tokio::test]
+async fn a_non_finite_stored_heat_is_refused_and_nothing_is_stored() {
+    let world = World::fresh("memory_db_heat_stored_non_finite").await;
+    for (bad, decay) in [
+        ("'NaN'", 0.5),
+        ("'Infinity'", 0.5),
+        ("'-Infinity'", 1.0),
+        ("'Infinity'", 0.0),
+    ] {
+        let id = world.created(&s1(), c1()).await;
+        // No RPC stores a non-finite heat; this row is written past the service.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE memory SET heat = {bad} WHERE id = $1"
+        )))
+        .bind(&id)
+        .execute(&world.pool)
+        .await
+        .expect("set");
+        let row = world.row_text(&id).await;
+        let before = claims(&world).await;
+        let status = world
+            .adjust(&s1(), &id, decay, 1.0)
+            .await
+            .expect_err("non-finite result");
+        assert_eq!(status.code(), Code::InvalidArgument, "{bad}: {status:?}");
+        assert!(status.message().contains("finite"), "{status:?}");
+        assert_eq!(world.row_text(&id).await, row, "{bad}: nothing stored");
+        assert_eq!(claims(&world).await, before, "{bad}: no claim recorded");
+    }
+}
+
+#[tokio::test]
+async fn two_concurrent_calls_with_one_key_apply_once() {
+    let world = Arc::new(World::with_pool_size("memory_db_heat_same_key", 4).await);
+    let id = world.created(&s1(), c1()).await;
+    let before = claims(&world).await;
+    let s = s1();
+    let (a, b) = tokio::join!(
+        world.adjust_keyed(&s, &id, 1.0, 1.0, "k9"),
+        world.adjust_keyed(&s, &id, 1.0, 1.0, "k9")
+    );
+    let (a, b) = (a.expect("a"), b.expect("b"));
+    assert_eq!((a, b), (2.0, 2.0), "both answers carry the one application");
+    assert_eq!(stored(&world, &id).await.0, 2.0, "applied once");
+    assert_eq!(claims(&world).await, before + 1, "one claim");
+}

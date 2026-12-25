@@ -21,16 +21,22 @@
 //! same row waits for the first one's lock and then evaluates `heat` against
 //! the committed row, so concurrent adjustments all apply and none is lost.
 //!
-//! **REFUSALS, IN ORDER** (`AdjustHeatRequest`'s comment):
+//! **REFUSALS, IN THE ORDER THIS CODE CHECKS THEM.** This is not the order
+//! in which `AdjustHeatRequest`'s comment lists them. The input checks need
+//! no row, so they come before reach. The proto's "Precedence: reach first"
+//! ranks reach above the seeded refusal and the result check only.
 //!
-//! 1. Before a connection is taken: scope, id, key, then `decay` outside
-//!    [0, 1] or NaN, then a non-finite `delta`. All INVALID_ARGUMENT.
+//! 1. Input checks, before a connection is taken: scope, id, key, then
+//!    `decay` outside [0, 1] or NaN, then a non-finite `delta`. All
+//!    INVALID_ARGUMENT, whether or not the row exists.
 //! 2. Inside the transaction, after the D9 claim: reach (NOT_FOUND), then a
 //!    non-finite result (INVALID_ARGUMENT). `WHERE` is evaluated before `SET`,
-//!    so reach comes first. PostgreSQL refuses to produce an infinity from
-//!    finite float8 operands with SQLSTATE `22003`; that error is mapped to
-//!    INVALID_ARGUMENT and the transaction rolls back, claim included, so
-//!    nothing is stored.
+//!    so reach comes before the result. PostgreSQL refuses to produce an
+//!    infinity from finite float8 operands with SQLSTATE `22003`; that error
+//!    is mapped to INVALID_ARGUMENT and the transaction rolls back, claim
+//!    included, so nothing is stored. A heat that is already NaN or an
+//!    infinity (written past the service) yields a non-finite result with no
+//!    error, and the `RETURNING` value is checked for that.
 //!
 //! The seeded-memory refusal (FAILED_PRECONDITION, ADR-1708) is not here:
 //! memory-db stores no origin yet, and seeds SD-M2 adds it to this file.
