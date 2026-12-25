@@ -8,11 +8,13 @@
 //! `plans/the-memory-module.md` built boot, TLS and the schema; M3 serves
 //! `CreateMemory` and the three reads; M4 serves `UpdateMemory` and
 //! `DeleteMemory`, owner-only compare-and-set writes; M11 serves
-//! `SearchMemories`, the BM25 arm on pg_textsearch.
+//! `SearchMemories`, the BM25 arm on pg_textsearch; M14 serves `AdjustHeat`,
+//! the version-neutral heat write.
 
 #![forbid(unsafe_code)]
 
 pub mod boot;
+pub mod heat;
 pub mod project_arm;
 pub mod read;
 pub mod rotate;

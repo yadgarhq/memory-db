@@ -26,7 +26,7 @@ pub mod validate;
 use validate::Insert;
 
 /// The claim table migration 2 creates.
-const CLAIMS: &str = "memory_write";
+pub(crate) const CLAIMS: &str = "memory_write";
 /// The `rpc` a create's claim records; another RPC reusing the key is refused.
 const CREATE_MEMORY: &str = "CreateMemory";
 
@@ -166,7 +166,7 @@ async fn insert_row(
 
 /// An idempotency-unit error as a [`Failure`]: an engine error is classified
 /// under ADR-1616, anything else is a status.
-fn idem_failure(e: IdemError) -> Failure {
+pub(crate) fn idem_failure(e: IdemError) -> Failure {
     match e {
         IdemError::Database(e) => engine(e),
         other => Failure::Status(idem_error(other)),
