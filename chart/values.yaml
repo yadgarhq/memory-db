@@ -190,11 +190,45 @@ database:
   # THE ENGINE-SIDE KNOBS. Each is rendered into the Cluster, and `test_cnpg.py`
   # asserts that each one reaches it.
   instance:
-    # PostgreSQL 17 (ADR-1638), the upstream CloudNativePG image without
-    # pgvector or pg_textsearch: slice 1 needs neither (P10). The image that
-    # carries both replaces this before M10, M11 and M18. A value, so a
-    # mirrored registry can move it. PINNED BY DIGEST beside the tag (D61).
-    image: ghcr.io/cloudnative-pg/postgresql:17.11@sha256:70664ebcfa1100361b5bdc28bbf06fdbe08db2dc4ad7bd14de33c5e05fe8ea8e
+    # PostgreSQL 17 (ADR-1638) with pgvector and pg_textsearch: the one image
+    # yadgarhq builds for every CloudNativePG cluster in the estate (ADR-1821
+    # D1; P10b, yaadgaar #1129; yadgarhq/actions `containers/cnpg-postgresql`).
+    # CloudNativePG's 17.12 trixie base plus pg_textsearch 1.6.1; pgvector comes
+    # with the base. A value, so a mirrored registry can move it. PINNED BY
+    # DIGEST beside the tag (D61). The tag must start with the PostgreSQL major
+    # and minor, because CloudNativePG reads the version from it.
+    #
+    # An image WITHOUT pg_textsearch cannot start with `sharedPreloadLibraries`
+    # below: PostgreSQL refuses to boot when a preload library is missing. Empty
+    # both lists if you bring another image.
+    image: ghcr.io/yadgarhq/cnpg-postgresql:17.12-202612251511@sha256:4d4962a4017d73da265455ef63442c77d6125aaa2a854f21cb0705e30440d2de
+
+    # RENDERED AS THE CLUSTER'S `spec.postgresql.shared_preload_libraries`, the
+    # libraries CloudNativePG adds to its own. pg_textsearch refuses to load
+    # unless it is preloaded. A change restarts the instance. Empty renders no
+    # field.
+    sharedPreloadLibraries:
+      - pg_textsearch
+
+    # THE EXTENSIONS THE CHART CREATES, never a -db migration (ADR-1821 D2).
+    # Neither is a trusted extension and the application role is not a
+    # superuser, so the chart renders a CloudNativePG `Database` for
+    # `database.name`, and the operator creates each one with `ensure: present`.
+    # Removing a name here does NOT drop the extension. Empty renders no
+    # `Database`. An adopter who brings their own PostgreSQL
+    # (`database.create: false`) creates the extensions themselves.
+    #
+    # `vector` IS NOT LISTED YET, though the image carries it: it arrives with
+    # memory M18. Moving off an image that already shipped pgvector, the old
+    # primary can reconcile the `Database` before CloudNativePG replaces its pod,
+    # and an extension created there keeps the OLD version, because CloudNativePG
+    # runs no ALTER EXTENSION UPDATE when no `version` is named.
+    #
+    # The object is named `<cluster>-<database.name>`, so while it renders,
+    # `database.name` must be one DNS-1123 label of at most 63 characters
+    # (render-checks.yaml).
+    extensions:
+      - pg_textsearch
 
     # ONE instance. More instances are CloudNativePG streaming replicas; the
     # two-replica invariant in this estate is about the SERVICES, and this

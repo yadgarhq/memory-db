@@ -1,0 +1,38 @@
+{{- /*
+THE EXTENSIONS, CREATED BY THE CHART AND NEVER BY A -db MIGRATION (ADR-1821 D2,
+memory M24).
+
+pg_textsearch and pgvector are not trusted extensions, and the application role
+`database.user` is not a superuser, so it cannot run CREATE EXTENSION. A
+CloudNativePG `Database` can: the operator reconciles it as the superuser. The
+`Database` names the database the Cluster bootstraps, with the owner it
+bootstraps, on that Cluster; on the existing database it adopts it rather than
+creating another. `scripts/tests/test_cnpg.py` reads all three back against the
+rendered Cluster.
+
+RETAIN, STATED RATHER THAN DEFAULTED. Deleting this object never drops the
+database, so it needs no `keep` annotation of its own: the Cluster's pair already
+protects the data. An empty `database.instance.extensions` renders no object.
+*/}}
+{{- if and .Values.database.create .Values.database.instance.extensions }}
+{{- $cluster := trimSuffix "-rw" .Values.database.host }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: {{ printf "%s-%s" $cluster .Values.database.name | quote }}
+  labels:
+    app.kubernetes.io/name: {{ .Chart.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  cluster:
+    name: {{ $cluster | quote }}
+  name: {{ .Values.database.name | quote }}
+  owner: {{ .Values.database.user | quote }}
+  databaseReclaimPolicy: retain
+  extensions:
+    {{- range .Values.database.instance.extensions }}
+    - name: {{ . | quote }}
+      ensure: present
+    {{- end }}
+{{- end }}

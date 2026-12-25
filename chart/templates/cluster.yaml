@@ -51,6 +51,15 @@ spec:
       # reads `database.engineMaxConnections`; rendering the same key here makes
       # the engine and the arithmetic one fact.
       max_connections: {{ .Values.database.engineMaxConnections | int64 | quote }}
+    # A SIBLING OF `parameters`, NEVER INSIDE IT: CloudNativePG owns
+    # `shared_preload_libraries` and adds these to its own (ADR-1821, memory M24).
+    # `render-checks.yaml` refuses a value that is not a list of names.
+    {{- with .Values.database.instance.sharedPreloadLibraries }}
+    shared_preload_libraries:
+      {{- range . }}
+      - {{ . | quote }}
+      {{- end }}
+    {{- end }}
     {{- if .Values.database.instance.tls.required }}
     # REFUSE CLEARTEXT TCP. CloudNativePG places these rules after its fixed
     # rules and before its default rule, so a TCP connection without TLS that

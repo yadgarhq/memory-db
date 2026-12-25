@@ -59,6 +59,8 @@
         "instance": {
           "properties": {
             "image": {},
+            "sharedPreloadLibraries": {},
+            "extensions": {},
             "replicas": {},
             "tls": {
               "properties": {
