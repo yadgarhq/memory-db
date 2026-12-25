@@ -187,7 +187,7 @@ impl MemoryDb {
         deadline: Deadline,
     ) -> Result<UpdateMemoryResponse, Failure> {
         let mut held = txn::acquire(&self.pool, deadline).await?;
-        let mut tx = held.begin().await?;
+        let mut tx = held.begin_write(deadline).await?;
         // THE CLAIM COMES FIRST, so a replay answers before the CAS below
         // runs against a version the first attempt already moved.
         if let Some(original) = cas.claim(&mut tx).await? {
@@ -268,7 +268,7 @@ impl MemoryDb {
         deadline: Deadline,
     ) -> Result<DeleteMemoryResponse, Failure> {
         let mut held = txn::acquire(&self.pool, deadline).await?;
-        let mut tx = held.begin().await?;
+        let mut tx = held.begin_write(deadline).await?;
         if let Some(original) = cas.claim(&mut tx).await? {
             tx.rollback().await.map_err(engine)?;
             return decode(&original);
