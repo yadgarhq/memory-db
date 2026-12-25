@@ -18,8 +18,7 @@ use yadgar_dial::Deadline;
 use crate::pb::yadgar::memory::v1::*;
 use crate::rows::{self, COLUMNS, SUMMARY_COLUMNS};
 use crate::service::MemoryDb;
-use crate::sql::{internal, no_nul, scope_of, Builder, Reach};
-use crate::txn;
+use crate::sql::{fetch_all, fetch_optional, internal, no_nul, scope_of, Builder, Reach};
 
 /// D56 bounds reads. The same numbers as task-db, and the proto states them.
 const MAX_PAGE: i32 = 500; // ADR-0569-EXCEPTION(CB): contract bound in memory.proto.
@@ -42,17 +41,16 @@ impl MemoryDb {
         let reach = Reach::read(scope, self.project_arm)?;
         let readable = reach.readable()?;
 
-        let mut query = Builder::new(format!("SELECT {COLUMNS} FROM memory WHERE id = "));
-        query.push_bind(req.id.clone());
-        query.push(" AND ");
-        readable.push(&mut query);
+        let make = || {
+            let mut query = Builder::new(format!("SELECT {COLUMNS} FROM memory WHERE id = "));
+            query.push_bind(req.id.clone());
+            query.push(" AND ");
+            readable.push(&mut query);
+            query
+        };
 
-        let mut held = txn::acquire(&self.pool, deadline).await?;
-        let row = query
-            .build()
-            .fetch_optional(held.conn())
-            .await
-            .map_err(internal)?
+        let row = fetch_optional(&self.pool, deadline, make)
+            .await?
             .ok_or_else(|| Status::not_found("no such memory in this scope"))?;
         Ok(GetMemoryResponse {
             memory: Some(rows::memory(&row)?),
@@ -80,18 +78,14 @@ impl MemoryDb {
             return Ok(BatchGetMemoriesResponse::default());
         }
 
-        let mut query = Builder::new(format!("SELECT {COLUMNS} FROM memory WHERE id = ANY("));
-        query.push_bind(req.ids.clone());
-        query.push(") AND ");
-        readable.push(&mut query);
-
-        let mut held = txn::acquire(&self.pool, deadline).await?;
-        let found = query
-            .build()
-            .fetch_all(held.conn())
-            .await
-            .map_err(internal)?;
-        drop(held);
+        let make = || {
+            let mut query = Builder::new(format!("SELECT {COLUMNS} FROM memory WHERE id = ANY("));
+            query.push_bind(req.ids.clone());
+            query.push(") AND ");
+            readable.push(&mut query);
+            query
+        };
+        let found = fetch_all(&self.pool, deadline, make).await?;
 
         let mut by_id = HashMap::with_capacity(found.len());
         for row in &found {
@@ -113,26 +107,23 @@ impl MemoryDb {
         let reach = Reach::read(scope, self.project_arm)?;
         let readable = reach.readable()?;
 
-        let mut query = Builder::new(format!("SELECT {SUMMARY_COLUMNS} FROM memory WHERE "));
-        readable.push(&mut query);
-        if !req.page_token.is_empty() {
-            // Keyset, not OFFSET: the id is a UUIDv7 URN, so a page boundary
-            // is a value, and a row is never skipped or repeated when the set
-            // changes between pages. `id` is `COLLATE "C"`, so the order is
-            // byte order whatever the cluster's locale.
-            query.push(" AND id > ");
-            query.push_bind(req.page_token.clone());
-        }
-        // One more than asked for, to learn whether a next page exists.
-        query.push(" ORDER BY id LIMIT ");
-        query.push_bind(i64::from(limit) + 1);
-
-        let mut held = txn::acquire(&self.pool, deadline).await?;
-        let mut found = query
-            .build()
-            .fetch_all(held.conn())
-            .await
-            .map_err(internal)?;
+        let make = || {
+            let mut query = Builder::new(format!("SELECT {SUMMARY_COLUMNS} FROM memory WHERE "));
+            readable.push(&mut query);
+            if !req.page_token.is_empty() {
+                // Keyset, not OFFSET: the id is a UUIDv7 URN, so a page boundary
+                // is a value, and a row is never skipped or repeated when the set
+                // changes between pages. `id` is `COLLATE "C"`, so the order is
+                // byte order whatever the cluster's locale.
+                query.push(" AND id > ");
+                query.push_bind(req.page_token.clone());
+            }
+            // One more than asked for, to learn whether a next page exists.
+            query.push(" ORDER BY id LIMIT ");
+            query.push_bind(i64::from(limit) + 1);
+            query
+        };
+        let mut found = fetch_all(&self.pool, deadline, make).await?;
         let more = found.len() > limit as usize;
         found.truncate(limit as usize);
         let memories = found

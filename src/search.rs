@@ -33,8 +33,7 @@ use yadgar_dial::Deadline;
 use crate::pb::yadgar::memory::v1::*;
 use crate::pb::yadgar::tag::v1::TagIdSet;
 use crate::service::MemoryDb;
-use crate::sql::{internal, no_nul, scope_of, Builder, Reach};
-use crate::txn;
+use crate::sql::{fetch_all, internal, no_nul, scope_of, Builder, Reach};
 
 /// Migration 3's index: `to_bm25query` names the index it scores against.
 pub const BM25_INDEX: &str = "memory_bm25_english";
@@ -66,39 +65,36 @@ impl MemoryDb {
         // `left(content, 1024)` is 1,024 CHARACTERS, at most 4,096 bytes: the
         // byte cut is [`snippet`]'s, and a 4 MiB content never leaves the
         // engine whole.
-        let mut query = Builder::new("SELECT id, tags, left(content, ");
-        query.push_bind(SNIPPET_BYTES as i32);
-        query.push(") AS head, -(content <@> ");
-        bm25(&mut query, &req.query_text);
-        query.push(")::float8 AS score FROM memory WHERE ");
-        readable.push(&mut query);
-        query.push(" AND (content <@> ");
-        bm25(&mut query, &req.query_text);
-        query.push(") < 0");
-        if !req.exclude_ids.is_empty() {
-            query.push(" AND id <> ALL(");
-            query.push_bind(req.exclude_ids.clone());
-            query.push(")");
-        }
-        // One `?|` per set: the stored tags hold at least one id of EVERY set.
-        // An empty set binds an empty array, and `?|` over none is false: it
-        // matches nothing, as memory.proto states.
-        for set in &req.require_tags {
-            query.push(" AND tags ?| ");
-            query.push_bind(set.ids.clone());
-            query.push("::text[]");
-        }
-        query.push(" ORDER BY content <@> ");
-        bm25(&mut query, &req.query_text);
-        query.push(", id LIMIT ");
-        query.push_bind(i64::from(limit));
-
-        let mut held = txn::acquire(&self.pool, deadline).await?;
-        let found = query
-            .build()
-            .fetch_all(held.conn())
-            .await
-            .map_err(internal)?;
+        let make = || {
+            let mut query = Builder::new("SELECT id, tags, left(content, ");
+            query.push_bind(SNIPPET_BYTES as i32);
+            query.push(") AS head, -(content <@> ");
+            bm25(&mut query, &req.query_text);
+            query.push(")::float8 AS score FROM memory WHERE ");
+            readable.push(&mut query);
+            query.push(" AND (content <@> ");
+            bm25(&mut query, &req.query_text);
+            query.push(") < 0");
+            if !req.exclude_ids.is_empty() {
+                query.push(" AND id <> ALL(");
+                query.push_bind(req.exclude_ids.clone());
+                query.push(")");
+            }
+            // One `?|` per set: the stored tags hold at least one id of EVERY set.
+            // An empty set binds an empty array, and `?|` over none is false: it
+            // matches nothing, as memory.proto states.
+            for set in &req.require_tags {
+                query.push(" AND tags ?| ");
+                query.push_bind(set.ids.clone());
+                query.push("::text[]");
+            }
+            query.push(" ORDER BY content <@> ");
+            bm25(&mut query, &req.query_text);
+            query.push(", id LIMIT ");
+            query.push_bind(i64::from(limit));
+            query
+        };
+        let found = fetch_all(&self.pool, deadline, make).await?;
         let hits = found.iter().map(hit).collect::<Result<Vec<_>, _>>()?;
         Ok(SearchMemoriesResponse { hits })
     }
