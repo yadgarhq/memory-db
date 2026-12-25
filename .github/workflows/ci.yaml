@@ -36,7 +36,7 @@ jobs:
   # job breaks the merge gate rather than reporting anything.
   ci:
     if: github.event_name == 'pull_request'
-    uses: yadgarhq/actions/.github/workflows/ci-pr.yaml@0f795aa6bc45ca515d92f1cb22c927ac867e2cce
+    uses: yadgarhq/actions/.github/workflows/ci-pr.yaml@9e837e97cbe0622d2795fe0c8f1efcd5be364db9
     permissions:
       contents: read
       checks: read
