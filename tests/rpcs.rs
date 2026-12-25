@@ -111,6 +111,11 @@ async fn every_rpc_is_served() {
             "ListMemories",
             call(&channel, "ListMemories", ListMemoriesRequest::default()).await,
         ),
+        // M14.
+        (
+            "AdjustHeat",
+            call(&channel, "AdjustHeat", AdjustHeatRequest::default()).await,
+        ),
     ];
     for (rpc, status) in &served {
         assert_eq!(status.code(), Code::InvalidArgument, "{rpc}: {status:?}");
