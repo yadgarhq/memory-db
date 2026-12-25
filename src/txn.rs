@@ -28,8 +28,13 @@ use crate::sql::internal;
 /// opposite of what a spent deadline means.
 const LOCK_WAIT_FLOOR: Duration = Duration::from_millis(1);
 
+/// PostgreSQL's `lock_timeout` is an int4 of milliseconds; a larger value makes
+/// `SET LOCAL` fail.
+const LOCK_WAIT_LIMIT: Duration = Duration::from_millis(2_147_483_647);
+
 /// The `lock_timeout` a write transaction sets: the wait [`Deadline::bound`]
-/// allows, min(`ceiling`, remaining - margin), never below one millisecond.
+/// allows, min(`ceiling`, remaining - margin), never below one millisecond and
+/// never above PostgreSQL's limit of 2,147,483,647 ms.
 ///
 /// THE CEILING is the pool's acquire timeout, the one "longest wait for a
 /// resource" the chart already bounds (`database.acquireTimeoutSeconds`, 1..13,
@@ -38,7 +43,9 @@ const LOCK_WAIT_FLOOR: Duration = Duration::from_millis(1);
 /// and no chart knob (loop ruling D7, yaadgaar #729), and keeps a row-lock wait
 /// from outliving the wait for the connection that holds the transaction.
 pub(crate) fn lock_wait(deadline: Deadline, ceiling: Duration) -> Duration {
-    deadline.bound(ceiling).max(LOCK_WAIT_FLOOR)
+    deadline
+        .bound(ceiling)
+        .clamp(LOCK_WAIT_FLOOR, LOCK_WAIT_LIMIT)
 }
 
 /// One connection out of `pool`, waited for no longer than the caller can
@@ -96,6 +103,11 @@ impl Held {
     /// caller's deadline drops the request, and ADR-1616's `55P03` arm
     /// (`UNAVAILABLE`, no retry) is unreachable. `LOCAL` ends with the
     /// transaction, so the pooled connection carries nothing to the next user.
+    ///
+    /// **THE TIMEOUT IS PER LOCK WAIT, NOT PER TRANSACTION.** PostgreSQL applies
+    /// `lock_timeout` to each wait on its own. Update, Delete and AdjustHeat can
+    /// wait twice (the claim row, then the memory row), so the total can pass
+    /// the caller's deadline. Tracked in yaadgaar #1167.
     pub async fn begin_write(
         &mut self,
         deadline: Deadline,

@@ -38,3 +38,14 @@ fn a_spent_deadline_waits_the_one_millisecond_floor_never_zero() {
     let inside_margin = Deadline::after(DEADLINE_MARGIN / 2);
     assert_eq!(lock_wait(inside_margin, CEILING), Duration::from_millis(1));
 }
+
+#[test]
+fn the_wait_never_passes_the_postgresql_limit() {
+    // `lock_timeout` is an int4 of milliseconds: a larger value makes
+    // `SET LOCAL` fail. An acquire timeout set outside the chart can be that
+    // large.
+    let limit = Duration::from_millis(2_147_483_647);
+    let huge = Duration::from_secs(u32::MAX.into());
+    assert_eq!(lock_wait(Deadline::none(), huge), limit);
+    assert_eq!(lock_wait(Deadline::none(), limit), limit);
+}

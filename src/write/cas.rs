@@ -18,7 +18,7 @@
 //! or expired row answers a write exactly as a missing one (ADR-1637).
 //!
 //! **ONE STATEMENT, NO PRE-READ.** PostgreSQL runs at READ COMMITTED here
-//! (`txn::Held::begin`). A concurrent `UPDATE ... WHERE version = $v` waits
+//! (`txn::Held::begin_write`). A concurrent `UPDATE ... WHERE version = $v` waits
 //! for the row lock, then re-checks its `WHERE` against the row the winner
 //! committed, so exactly one of N racers at the same version matches. A
 //! `SELECT ... FOR UPDATE` first would add nothing but a second place for the

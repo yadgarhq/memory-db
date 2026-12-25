@@ -167,3 +167,33 @@ async fn adjust_heat_on_a_held_row_is_unavailable_inside_the_deadline() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn create_memory_replay_on_a_held_claim_is_unavailable_inside_the_deadline() {
+    let name = "memory_db_lock_timeout_create";
+    let world = World::fresh(name).await;
+    world
+        .create_keyed(&s1(), c1(), "k1")
+        .await
+        .expect("the first create");
+    // A second session holds the claim row the replay must read under lock.
+    let dsn = format!("{}/{name}", support::base_dsn());
+    let mut holder = PgConnection::connect(&dsn).await.expect("connect");
+    sqlx::raw_sql("BEGIN")
+        .execute(&mut holder)
+        .await
+        .expect("begin");
+    sqlx::query("SELECT 1 FROM memory_write WHERE idem_key = 'k1' FOR UPDATE")
+        .execute(&mut holder)
+        .await
+        .expect("lock the claim");
+    answers_unavailable_from_a_lock_timeout(
+        "CreateMemory (replay)",
+        world.db.create_memory(timed(CreateMemoryRequest {
+            idempotency: Some(Idempotency { key: "k1".into() }),
+            scope: Some(s1()),
+            memory: Some(c1()),
+        })),
+    )
+    .await;
+}
