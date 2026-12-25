@@ -17,7 +17,11 @@
 use yadgar_store::migrate::{Migration, MigrationError, MigrationSet};
 
 pub fn migrations() -> Result<MigrationSet, MigrationError> {
-    MigrationSet::new(vec![create_memory(), memory_write_claim()])
+    MigrationSet::new(vec![
+        create_memory(),
+        memory_write_claim(),
+        memory_bm25_english(),
+    ])
 }
 
 /// The memory row (plan, Schema 1).
@@ -93,5 +97,25 @@ fn memory_write_claim() -> Migration {
                   PRIMARY KEY (project_id, user_id, idem_key)
               )"#
         .into(),
+    }
+}
+
+/// The `bm25` index `SearchMemories` scores with (M11, ADR-1638).
+///
+/// - `text_config = 'english'` (ADR-1825): stemming for natural-language
+///   queries. Changing it means a new index, so a new migration.
+/// - THE INDEX ONLY. The `pg_textsearch` extension is the chart's to create,
+///   through a CNPG `Database` object (ADR-1821): the app role is not a
+///   superuser, and a migration that ran `CREATE EXTENSION` would fail there.
+///   The boot requires `fulltext-bm25` before it migrates, so a database
+///   without the extension is refused naming it, never half-migrated.
+/// - The name is [`crate::search::BM25_INDEX`]: `to_bm25query` takes it.
+fn memory_bm25_english() -> Migration {
+    Migration {
+        version: 3,
+        name: "memory_bm25_english".into(),
+        sql: "CREATE INDEX memory_bm25_english ON memory USING bm25 (content) \
+              WITH (text_config = 'english')"
+            .into(),
     }
 }

@@ -7,7 +7,8 @@
 //! It runs on PostgreSQL 17 or later and on nothing else (ADR-1638). M2 of
 //! `plans/the-memory-module.md` built boot, TLS and the schema; M3 serves
 //! `CreateMemory` and the three reads; M4 serves `UpdateMemory` and
-//! `DeleteMemory`, owner-only compare-and-set writes.
+//! `DeleteMemory`, owner-only compare-and-set writes; M11 serves
+//! `SearchMemories`, the BM25 arm on pg_textsearch.
 
 #![forbid(unsafe_code)]
 
@@ -17,6 +18,7 @@ pub mod read;
 pub mod rotate;
 pub mod rows;
 pub mod schema;
+pub mod search;
 pub mod service;
 pub mod setting;
 pub mod sql;
@@ -39,6 +41,13 @@ pub mod pb {
         pub mod memory {
             pub mod v1 {
                 tonic::include_proto!("yadgar.memory.v1");
+            }
+        }
+        /// For `TagIdSet` alone (`SearchMemoriesRequest.require_tags`):
+        /// memory-db makes no tag call (ADR-1799).
+        pub mod tag {
+            pub mod v1 {
+                tonic::include_proto!("yadgar.tag.v1");
             }
         }
     }

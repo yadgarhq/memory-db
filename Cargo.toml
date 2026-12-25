@@ -29,7 +29,11 @@ description = "The memory module's -db twin: the only writer of memories, servin
 # `v0.8.13` CARRIES THE POSTGRESQL PATH (memory M16, ADR-1638): `pool::pg`,
 # `migrate::pg`, `idem::pg` and the PostgreSQL arm of `sqlstate`, behind the
 # `postgres` feature. memory-db runs on PostgreSQL only, so the feature is on.
-yadgar-store = { git = "https://github.com/yadgarhq/store.git", tag = "v0.8.13", features = [
+#
+# `v0.9.0` PROBES `vector` AND `fulltext-bm25` ON POSTGRESQL (memory M10):
+# `probe::pg::probe_into` adds both answers to the report `boot::engine`
+# asserts from server identity, and M11 requires `fulltext-bm25` (pg_textsearch).
+yadgar-store = { git = "https://github.com/yadgarhq/store.git", tag = "v0.9.0", features = [
   "postgres",
 ] }
 # In tonic 0.14 prost codegen moved out to tonic-prost; there is no "prost"

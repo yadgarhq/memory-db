@@ -136,6 +136,7 @@ impl World {
                 .await
                 .expect("ddl");
         }
+        create_extension(name).await;
         let mut options = sqlx::postgres::PgPoolOptions::new().max_connections(max_connections);
         if let Some(ceiling) = ceiling {
             options = options.acquire_timeout(ceiling);
@@ -154,6 +155,24 @@ impl World {
             applied,
         }
     }
+}
+
+/// `CREATE EXTENSION pg_textsearch` in the per-test database `name`.
+///
+/// The CHART creates the extension in a real deployment (ADR-1821), never a
+/// migration, so a test stands in for the chart here. Migration 3's `bm25`
+/// index and the boot's `fulltext-bm25` requirement both need it. The CI
+/// engine preloads the library and the test DSN is a superuser.
+pub async fn create_extension(name: &str) {
+    assert_test_db_name(name);
+    let mut conn = sqlx::PgConnection::connect(&format!("{}/{name}", base()))
+        .await
+        .expect("connect to the per-test database");
+    sqlx::raw_sql("CREATE EXTENSION IF NOT EXISTS pg_textsearch")
+        .execute(&mut conn)
+        .await
+        .expect("CREATE EXTENSION pg_textsearch: the engine must preload it");
+    conn.close().await.expect("close");
 }
 
 /// The migration lock as `main` builds it, with the chart's shipped wait.
@@ -257,8 +276,15 @@ fn parse_dsn(dsn: &str) -> (String, String, String, u16) {
 
 /// A throwaway database this process creates and the SPAWNED BINARY migrates
 /// into — `World::build`'s own DDL, without opening a pool here: the binary
-/// owns that pool, not this test.
+/// owns that pool, not this test. The extension is created, as the chart does.
 pub async fn fresh_boot_database(name: &str) {
+    fresh_boot_database_without_extension(name).await;
+    create_extension(name).await;
+}
+
+/// The same database with NO pg_textsearch extension: what a boot that must
+/// refuse, naming `fulltext-bm25`, runs against.
+pub async fn fresh_boot_database_without_extension(name: &str) {
     assert_test_db_name(name);
     let mut root = sqlx::PgConnection::connect(&dsn())
         .await

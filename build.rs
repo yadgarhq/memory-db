@@ -35,12 +35,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tonic_prost_build::configure()
         .build_server(true)
         .build_client(false)
-        // Both files: prost generates only for the files it is given, and
-        // memory.proto merely IMPORTING common.proto does not produce a module
-        // for it.
+        // All three files: prost generates only for the files it is given, and
+        // memory.proto merely IMPORTING common.proto and tag.proto does not
+        // produce a module for either.
         .compile_protos(
             &[
                 "proto/yadgar/common/v1/common.proto",
+                "proto/yadgar/tag/v1/tag.proto",
                 "proto/yadgar/memory/v1/memory.proto",
             ],
             &includes[..],
