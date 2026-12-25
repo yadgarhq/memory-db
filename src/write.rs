@@ -15,7 +15,7 @@ use crate::pb::yadgar::common::v1::{Meta, Scope};
 use crate::pb::yadgar::memory::v1::*;
 use crate::rows::timestamp;
 use crate::service::MemoryDb;
-use crate::sql::{internal, scope_of};
+use crate::sql::{engine, internal, retrying, scope_of, Failure};
 use crate::txn;
 
 mod cas;
@@ -54,30 +54,51 @@ impl MemoryDb {
             rpc: CREATE_MEMORY,
             caller: None,
         };
+        // ADR-1616: a deadlock retries the WHOLE transaction. The claim and the
+        // row share it, so a rolled-back attempt leaves no claim for the next
+        // attempt to see as a replay, and each attempt mints its own id.
+        retrying(deadline, || {
+            self.create_once(scope, memory, &insert, &table, &claim, deadline)
+        })
+        .await
+    }
 
+    async fn create_once(
+        &self,
+        scope: &Scope,
+        memory: &Memory,
+        insert: &Insert,
+        table: &ClaimTable,
+        claim: &Claim<'_>,
+        deadline: Deadline,
+    ) -> Result<CreateMemoryResponse, Failure> {
         let mut held = txn::acquire(&self.pool, deadline).await?;
         let mut tx = held.begin().await?;
-        match idem::pg::claim(&mut tx, &table, &claim, &payload::create(memory))
+        match idem::pg::claim(&mut tx, table, claim, &payload::create(memory))
             .await
-            .map_err(idem_error)?
+            .map_err(idem_failure)?
         {
             Claimed::Fresh => {}
             Claimed::Replay(original) => {
-                tx.rollback().await.map_err(internal)?;
-                return CreateMemoryResponse::decode(original.as_slice()).map_err(|e| {
-                    tracing::error!(error = %e, "memory-db stored a claim it cannot decode");
-                    Status::internal("storage error")
-                });
+                tx.rollback().await.map_err(engine)?;
+                return Ok(
+                    CreateMemoryResponse::decode(original.as_slice()).map_err(|e| {
+                        tracing::error!(error = %e, "memory-db stored a claim it cannot decode");
+                        Status::internal("storage error")
+                    })?,
+                );
             }
-            Claimed::Differs => return Err(Status::invalid_argument(idem::DIFFERENT_REQUEST)),
+            Claimed::Differs => {
+                return Err(Status::invalid_argument(idem::DIFFERENT_REQUEST).into())
+            }
             Claimed::DifferentOperation => {
-                return Err(Status::invalid_argument(idem::DIFFERENT_OPERATION))
+                return Err(Status::invalid_argument(idem::DIFFERENT_OPERATION).into())
             }
         }
 
         // UUIDv7: time-ordered, so the keyset on `id` is creation order (D42).
         let id = format!("yadgar:memory:{}", uuid::Uuid::now_v7());
-        let created = insert_row(&mut tx, &id, scope, memory, &insert).await?;
+        let created = insert_row(&mut tx, &id, scope, memory, insert).await?;
         let response = CreateMemoryResponse {
             meta: Some(Meta {
                 id,
@@ -94,10 +115,10 @@ impl MemoryDb {
                 derived_from: Vec::new(),
             }),
         };
-        idem::pg::record(&mut tx, &table, &claim, &response.encode_to_vec())
+        idem::pg::record(&mut tx, table, claim, &response.encode_to_vec())
             .await
-            .map_err(idem_error)?;
-        tx.commit().await.map_err(internal)?;
+            .map_err(idem_failure)?;
+        tx.commit().await.map_err(engine)?;
         Ok(response)
     }
 }
@@ -110,7 +131,7 @@ async fn insert_row(
     scope: &Scope,
     memory: &Memory,
     insert: &Insert,
-) -> Result<i64, Status> {
+) -> Result<i64, Failure> {
     let (until_s, until_us) = match insert.valid_until {
         Some((s, us)) => (Some(s), Some(us)),
         None => (None, None),
@@ -140,7 +161,16 @@ async fn insert_row(
     .bind(until_us)
     .fetch_one(&mut **tx)
     .await
-    .map_err(internal)
+    .map_err(engine)
+}
+
+/// An idempotency-unit error as a [`Failure`]: an engine error is classified
+/// under ADR-1616, anything else is a status.
+fn idem_failure(e: IdemError) -> Failure {
+    match e {
+        IdemError::Database(e) => engine(e),
+        other => Failure::Status(idem_error(other)),
+    }
 }
 
 fn idem_error(e: IdemError) -> Status {

@@ -17,7 +17,7 @@ use super::{internal, Builder};
 use crate::txn;
 
 /// Why one attempt failed: a status to answer, or contention to classify.
-pub enum Failure {
+pub(crate) enum Failure {
     Status(Status),
     Contended(Contention),
 }
@@ -29,7 +29,7 @@ impl From<Status> for Failure {
 }
 
 /// An engine error, classified under ADR-1616 before it becomes a status.
-pub fn engine(e: sqlx::Error) -> Failure {
+pub(crate) fn engine(e: sqlx::Error) -> Failure {
     match sqlstate::classify(&e) {
         Some(contention) => {
             tracing::warn!(error = %e, ?contention, "memory-db met lock contention");
@@ -40,7 +40,7 @@ pub fn engine(e: sqlx::Error) -> Failure {
 }
 
 /// Run `attempt` until it answers, retrying a deadlock as ADR-1616 says.
-pub async fn retrying<T, F, Fut>(deadline: Deadline, mut attempt: F) -> Result<T, Status>
+pub(crate) async fn retrying<T, F, Fut>(deadline: Deadline, mut attempt: F) -> Result<T, Status>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, Failure>>,
@@ -65,7 +65,7 @@ where
 /// One read statement, on a connection of its own for each attempt. `make`
 /// builds the statement afresh, because a `QueryBuilder` hands its arguments
 /// over once.
-pub async fn fetch_all(
+pub(crate) async fn fetch_all(
     pool: &sqlx::PgPool,
     deadline: Deadline,
     make: impl Fn() -> Builder,
@@ -79,7 +79,7 @@ pub async fn fetch_all(
 }
 
 /// [`fetch_all`] for a statement that answers at most one row.
-pub async fn fetch_optional(
+pub(crate) async fn fetch_optional(
     pool: &sqlx::PgPool,
     deadline: Deadline,
     make: impl Fn() -> Builder,

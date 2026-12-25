@@ -34,7 +34,7 @@ pub use status::{contention, internal};
 
 /// ADR-1616's retry, for the read path and the write path.
 mod retry;
-pub use retry::{engine, fetch_all, fetch_optional, retrying, Failure};
+pub(crate) use retry::{engine, fetch_all, fetch_optional, retrying, Failure};
 
 /// The statement builder every read composes its predicate on.
 pub type Builder = QueryBuilder<Postgres>;

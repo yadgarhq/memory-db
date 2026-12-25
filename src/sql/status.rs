@@ -95,24 +95,13 @@ mod tests {
     }
 
     #[test]
-    fn a_deadlock_40p01_is_never_aborted() {
-        // The engine's real 40P01 is in `tests/sqlstate.rs`. A bare SQLSTATE
-        // string is not what `classify` reads, and no string path may map it
-        // to ABORTED.
-        let status = internal(sqlx::Error::Database(Box::new(Engine("40P01"))));
-        assert_ne!(status.code(), tonic::Code::Aborted);
-        assert_eq!(
-            contention(Contention::Deadlock).code(),
-            tonic::Code::Unavailable
-        );
-    }
-
-    #[test]
-    fn a_lock_timeout_55p03_is_unavailable() {
-        assert_eq!(
-            contention(Contention::LockTimeout).code(),
-            tonic::Code::Unavailable
-        );
+    fn a_contention_class_is_unavailable_never_aborted() {
+        // The engine's real 40P01 and 55P03 go through `classify` in
+        // `tests/sqlstate.rs`; `classify` reads a real `PgDatabaseError`, which
+        // a fake cannot be. This pins what a classified class becomes.
+        for class in [Contention::Deadlock, Contention::LockTimeout] {
+            assert_eq!(contention(class).code(), tonic::Code::Unavailable);
+        }
     }
 
     #[test]

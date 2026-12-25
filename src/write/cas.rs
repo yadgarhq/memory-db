@@ -38,10 +38,10 @@ use sqlx::types::Json;
 use sqlx::Row as _;
 use tonic::Status;
 use yadgar_dial::Deadline;
-use yadgar_store::idem::{self, Claim, ClaimTable, Claimed, IdemError};
+use yadgar_store::idem::{self, Claim, ClaimTable, Claimed};
 
 use super::mask::{self, Field, Mask};
-use super::{payload, validate, CLAIMS};
+use super::{idem_failure, payload, validate, CLAIMS};
 use crate::pb::yadgar::common::v1::{Meta, Scope};
 use crate::pb::yadgar::memory::v1::*;
 use crate::rows::timestamp;
@@ -61,13 +61,6 @@ pub const WRITE_REFUSED: &str = "version mismatch, no such memory in this scope,
 /// The `rpc` each claim records; a key used for another RPC is refused.
 const UPDATE_MEMORY: &str = "UpdateMemory";
 const DELETE_MEMORY: &str = "DeleteMemory";
-
-fn idem_failure(e: IdemError) -> Failure {
-    match e {
-        IdemError::Database(e) => engine(e),
-        other => Failure::Status(super::idem_error(other)),
-    }
-}
 
 fn refused() -> Failure {
     Failure::Status(Status::failed_precondition(WRITE_REFUSED))
