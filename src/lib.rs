@@ -9,12 +9,15 @@
 //! `CreateMemory` and the three reads; M4 serves `UpdateMemory` and
 //! `DeleteMemory`, owner-only compare-and-set writes; M11 serves
 //! `SearchMemories`, the BM25 arm on pg_textsearch; M14 serves `AdjustHeat`,
-//! the version-neutral heat write.
+//! the version-neutral heat write; M26 serves `ListHeatTargets`, the heat
+//! module's enumeration, behind the per-RPC caller gate.
 
 #![forbid(unsafe_code)]
 
 pub mod boot;
+pub mod caller;
 pub mod heat;
+pub mod heat_targets;
 pub mod project_arm;
 pub mod read;
 pub mod rotate;
