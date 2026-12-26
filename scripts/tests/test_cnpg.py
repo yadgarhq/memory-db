@@ -66,9 +66,10 @@ EXPECTED_DEFAULT_KINDS = {
     "ServiceAccount": 1,
 }
 
-# The same set plus the Cluster and its `Database` (memory M24, ADR-1821), once
+# The same set plus the Cluster, its `Database` (memory M24, ADR-1821) and the
+# instance NetworkPolicy (yaadgaar 1174), once
 # `database.create` is true.
-EXPECTED_OBJECTS_WITH_THE_INSTANCE = EXPECTED_DEFAULT_OBJECTS + 2
+EXPECTED_OBJECTS_WITH_THE_INSTANCE = EXPECTED_DEFAULT_OBJECTS + 3
 
 CNPG_API_VERSION = "postgresql.cnpg.io/v1"
 CNPG_KIND = "Cluster"
