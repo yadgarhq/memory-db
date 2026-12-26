@@ -1,0 +1,66 @@
+{{- if .Values.database.create }}
+{{- /*
+THE INGRESS POLICY FOR THE CLOUDNATIVEPG INSTANCE PODS (yaadgaar 1174).
+
+`templates/networkpolicy.yaml` selects `app: memory-db`. The instance pod
+CloudNativePG creates carries no `app` label (`cnpg.io/cluster`,
+`cnpg.io/podRole=instance`, `app.kubernetes.io/name=postgresql`), so without this
+object no policy selects it and any pod in the cluster reaches PostgreSQL on 5432.
+
+THIS RENDERS WITH THE Cluster, NOT BEHIND `networkPolicy.enabled`: it protects the
+database this chart creates, and the Cluster is the only thing it selects.
+
+WHAT IT ADMITS, AND NOTHING ELSE:
+  1. the operator's namespace on 8000 and 5432. The operator dials the instance
+     manager's status port (8000) and PostgreSQL (5432). A policy that omits either
+     cuts the operator off its instance.
+  2. this chart's own pods on 5432 (the Deployment, `app: <chart>`; same namespace).
+  3. the instance pods on 5432, for streaming replication when `instance.replicas`
+     is above 1.
+Metrics (9187) are not admitted: this chart renders no PodMonitor, so nothing here
+scrapes that port.
+
+THE OPERATOR NAMESPACE IS A CONSTANT, NOT A VALUE. This chart models no operator
+namespace, and `yadgarhq/platform` installs the operator in `cnpg-system`
+(P10a, `operators.cloudnativePg.create`). The label is the one Kubernetes sets on
+every namespace.
+
+A WRONG POLICY HERE SHOWS UP AS A TIMEOUT, never a refusal. The cluster then reports
+an instance it cannot reach and the operator stops managing it.
+*/}}
+{{- $cluster := trimSuffix "-rw" .Values.database.host }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $cluster }}-ingress
+  labels:
+    app.kubernetes.io/name: {{ .Chart.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: {{ $cluster | quote }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8000
+        - protocol: TCP
+          port: 5432
+      from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+    - ports:
+        - protocol: TCP
+          port: 5432
+      from:
+        - podSelector:
+            matchLabels:
+              app: {{ .Chart.Name }}
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ $cluster | quote }}
+{{- end }}
