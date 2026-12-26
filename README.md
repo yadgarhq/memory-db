@@ -12,17 +12,23 @@ memory module), ADR-1638 (PostgreSQL). The build plan is
 
 ## What this release serves
 
-Stages M2 to M4, M11 and M14 of the plan: boot, TLS, the schema and the chart (M2);
+Stages M2 to M4, M11, M14 and M26 of the plan: boot, TLS, the schema and the chart (M2);
 `CreateMemory`, `GetMemory`, `BatchGetMemories` and `ListMemories` (M3);
 `UpdateMemory` and `DeleteMemory` (M4); `SearchMemories`, the BM25 arm on
-pg_textsearch (M11); `AdjustHeat` (M14). All eight `MemoryDbService` RPCs are
-served. Update and delete are compare-and-set on `expect_version`, by the owner
+pg_textsearch (M11); `AdjustHeat` (M14); `ListHeatTargets` (M26). All nine
+`MemoryDbService` RPCs are served. Update and delete are compare-and-set on `expect_version`, by the owner
 only, whatever the visibility; a deleted or expired memory refuses both with the same text as a
 missing one. `SearchMemories` reads through the same predicate as the other
 reads, scores with `-(content <@> q)` (ADR-1825) and writes nothing.
 `AdjustHeat` sets `heat = heat * decay + delta` in one statement, by the owner
 only, and leaves `version`, `updated_at` and `updated_by` as they are
 (ADR-1637, ADR-1834); a miss of any kind answers `NOT_FOUND`.
+`ListHeatTargets` returns the id, owner and project of every live row of every
+owner, 0 to 1,000 per page in id order, and writes nothing. It is admitted from
+`memory`'s client certificate name (`memory-caller`) only; any other name, or
+none, answers `PERMISSION_DENIED` before a row is read (MO16 (a)). The
+listener therefore needs `tls.clientAuth` `optional` or `required` for `memory`
+to reach it.
 
 | Migration | Name                  | What it does                                                                                                                                 |
 | --------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
