@@ -57,7 +57,7 @@ tonic-prost = "0.14"
 prost = "0.14"
 prost-types = "0.14"
 # The shared instrumentation seam (D67), pinned by release tag like every in-org crate.
-yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.2.22", features = ["grpc"] }
+yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.0", features = ["grpc"] }
 # WHICH SIGNALS END THIS PROCESS, decided once for the estate rather than once
 # per repository (ADR-0526's pin, D19's rule). `boot::shutdown` was the fifth
 # copy of one function and the only one that did not match the other four, which
@@ -88,7 +88,7 @@ yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v
 # ADR-0854) and verifies a client certificate against
 # LISTEN_TLS_CLIENT_CA_FILE when the mode is `optional` or `required`. Default
 # features stay on: `rotate` is the watcher above.
-yadgar-lifecycle = { git = "https://github.com/yadgarhq/lifecycle.git", tag = "v0.4.5", features = [
+yadgar-lifecycle = { git = "https://github.com/yadgarhq/lifecycle.git", tag = "v0.5.2", features = [
   "serve-tls",
 ] }
 sqlx = { version = "0.9", default-features = false, features = [
@@ -113,7 +113,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # entry, and `txn::acquire` bounds the pool wait by it, as task-db does. A dev
 # dependency until M3; `tests/chart_request_deadline.rs` still reads
 # `min_request_timeout()` back from it.
-yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.2.39" }
+yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.1" }
 # `yadgar:memory:<uuidv7>` (D42): time-ordered, so the keyset on `id` is
 # creation order. The same crate and feature task-db uses.
 uuid = { version = "1", features = ["v7"] }
