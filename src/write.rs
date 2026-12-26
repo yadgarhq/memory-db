@@ -73,7 +73,7 @@ impl MemoryDb {
         deadline: Deadline,
     ) -> Result<CreateMemoryResponse, Failure> {
         let mut held = txn::acquire(&self.pool, deadline).await?;
-        let mut tx = held.begin().await?;
+        let mut tx = held.begin_write(deadline).await?;
         match idem::pg::claim(&mut tx, table, claim, &payload::create(memory))
             .await
             .map_err(idem_failure)?

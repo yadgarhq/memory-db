@@ -191,7 +191,7 @@ impl MemoryDb {
     ) -> Result<AdjustHeatResponse, Failure> {
         let table = ClaimTable::new(CLAIMS).map_err(idem_failure)?;
         let mut held = txn::acquire(&self.pool, deadline).await?;
-        let mut tx = held.begin().await?;
+        let mut tx = held.begin_write(deadline).await?;
         // THE CLAIM COMES FIRST, so a replay answers the stored heat rather
         // than moving heat a second time.
         match idem::pg::claim(&mut tx, &table, &adjust.claim, &adjust.payload)
