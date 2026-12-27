@@ -18,7 +18,6 @@ use yadgar_store::migrate::LockOptions;
 use yadgar_store::pool::pg::PgPoolConfig;
 
 use yadgar_memory_db::boot::engine;
-use yadgar_memory_db::pb::yadgar::memory::v1::memory_db_service_server::MemoryDbServiceServer;
 use yadgar_memory_db::project_arm::ProjectArm;
 use yadgar_memory_db::{boot, rotate, schema, service::MemoryDb};
 
@@ -157,7 +156,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (ask_to_stop, stop_requested) = tokio::sync::oneshot::channel();
     let serving = tokio::spawn(
         server
-            .add_service(MemoryDbServiceServer::new(MemoryDb::new(pool, project_arm)))
+            .add_service(MemoryDb::new(pool, project_arm).into_server())
             // ONE DRAIN PATH, TWO REASONS TO TAKE IT. `serve_with_shutdown` stops
             // accepting and lets in-flight calls finish, so the rotation exit gets
             // the same drain a signal does rather than a second mechanism beside
