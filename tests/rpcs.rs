@@ -15,7 +15,6 @@ use tonic::{Code, Request};
 use tonic_prost::ProstCodec;
 
 use yadgar_memory_db::boot;
-use yadgar_memory_db::pb::yadgar::memory::v1::memory_db_service_server::MemoryDbServiceServer;
 use yadgar_memory_db::pb::yadgar::memory::v1::*;
 use yadgar_memory_db::project_arm::ProjectArm;
 use yadgar_memory_db::service::MemoryDb;
@@ -44,10 +43,7 @@ async fn serve() -> Channel {
     let port = listener.local_addr().expect("addr").port();
     let router = boot::server(None, &limits)
         .expect("cleartext server")
-        .add_service(MemoryDbServiceServer::new(MemoryDb::new(
-            pool,
-            ProjectArm::Off,
-        )));
+        .add_service(MemoryDb::new(pool, ProjectArm::Off).into_server());
     tokio::spawn(async move {
         let _ = router
             .serve_with_incoming(TcpListenerStream::new(listener))

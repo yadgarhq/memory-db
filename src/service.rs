@@ -17,7 +17,9 @@ use yadgar_telemetry::grpc::status_name;
 use yadgar_telemetry::observe::{Call, Outcome};
 use yadgar_telemetry::pb::yadgar::telemetry::v1::Kind;
 
-use crate::pb::yadgar::memory::v1::memory_db_service_server::MemoryDbService;
+use crate::pb::yadgar::memory::v1::memory_db_service_server::{
+    MemoryDbService, MemoryDbServiceServer,
+};
 use crate::pb::yadgar::memory::v1::*;
 use crate::project_arm::ProjectArm;
 use crate::sql::tel_scope;
@@ -25,6 +27,20 @@ use crate::sql::tel_scope;
 /// This service's name, on every telemetry record and on the rotation watcher's
 /// gauges. ONE spelling, because a dashboard selects on it.
 pub const SERVICE: &str = "memory-db";
+
+/// The plan's payload bound: a memory's `content` is at most 4,194,304 bytes
+/// (the gRPC message size `write` and the queue sinks meet).
+pub const PAYLOAD_BOUND: usize = 4_194_304;
+
+/// Room for one request's other fields (idempotency, scope, meta, tags,
+/// source path, provenance agent) beside a content at its bound.
+const ENVELOPE: usize = 65_536;
+
+/// The largest request this server decodes: one `CreateMemory` with a content
+/// at the payload bound plus its envelope. Tonic's own decode default is 4 MiB,
+/// which a content at the bound already passes (#1267). The limit applies to
+/// every RPC on the server; the other requests are small.
+pub const REQUEST_DECODE_LIMIT: usize = PAYLOAD_BOUND + ENVELOPE;
 
 pub struct MemoryDb {
     pub(crate) pool: PgPool,
@@ -35,6 +51,12 @@ pub struct MemoryDb {
 impl MemoryDb {
     pub fn new(pool: PgPool, project_arm: ProjectArm) -> Self {
         Self { pool, project_arm }
+    }
+
+    /// The gRPC service for this handler: the ONE place the decode limit is
+    /// set, so `main` and the tests serve the same thing.
+    pub fn into_server(self) -> MemoryDbServiceServer<Self> {
+        MemoryDbServiceServer::new(self).max_decoding_message_size(REQUEST_DECODE_LIMIT)
     }
 
     /// The pool every RPC runs its one transaction on (D5).

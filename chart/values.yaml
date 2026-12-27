@@ -18,6 +18,15 @@ replicaCount: 2
 # pod with no request is BestEffort and evicted first (D68). Memory has a limit;
 # CPU deliberately does not — throttling a latency-bound service is the opposite
 # of what scaling out is for.
+#
+# MEMORY LIMIT AND THE DECODE LIMIT (#1267). The server decodes a request up to
+# 4,194,304 + 65,536 = 4,259,840 bytes, so a CreateMemory with a content at the
+# payload bound decodes. One such create holds about 3 copies: the decode
+# buffer, the request struct and the SQL bind, so about 12.2 MiB. At most 4
+# creates apply at once across all of `write` (2 pods), so 4 land on one pod in
+# the worst case: 4 x 12.2 = 49 MiB. Add about 40 MiB for the process and 3
+# pool connections. The peak is about 90 MiB, inside 256Mi. These are
+# estimates, not measurements. Revisit when `write` raises its concurrency.
 resources:
   requests:
     cpu: 50m
