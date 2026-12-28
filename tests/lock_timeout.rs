@@ -50,6 +50,58 @@ impl<'a> MakeWriter<'a> for Captured {
     }
 }
 
+/// Collect this thread's `tracing` output for as long as the guard lives.
+///
+/// Thread-local, so the tests in this binary can run in parallel.
+fn capturing() -> (tracing::subscriber::DefaultGuard, Captured) {
+    // A SECOND, PROCESS-WIDE DISPATCHER, kept alive so `tracing-core` never has
+    // exactly one. With one it asks only the thread that first hits a callsite,
+    // and a bare test thread caches "never" for a callsite another test's live
+    // capture needs (yadgar 610, iam-db#233). Registered BEFORE the scoped one,
+    // so any live capture implies it. Losing the race to a global someone else
+    // set is as good: it is registered too.
+    static BASELINE: std::sync::Once = std::sync::Once::new();
+    BASELINE.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt().with_writer(io::sink).finish(),
+        );
+    });
+    let logs = Captured::default();
+    let guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(logs.clone())
+            .with_ansi(false)
+            .finish(),
+    );
+    (guard, logs)
+}
+
+/// An event whose callsite a thread with NO subscriber registers first.
+fn probe_event() {
+    tracing::info!("a probe whose callsite a bare thread registers first");
+}
+
+/// Pins `capturing`. `tracing-core` caches a callsite's interest at its first
+/// hit, and with exactly one dispatcher alive it asks only the hitting thread's
+/// own default. A test thread with no capture that hits a callsite first (a
+/// `World::fresh` setup that logs, for one) caches "never" for the process, and
+/// a capture another test thread has live sees no line: the "found no
+/// LockTimeout" assert. Deterministic: the bare thread is joined before the
+/// capturing thread emits. It fails only when it runs with no other capture
+/// live; `--exact` runs it alone.
+#[test]
+fn capturing_sees_an_event_whose_callsite_a_bare_thread_registers_first() {
+    let (_guard, logs) = capturing();
+    std::thread::spawn(probe_event).join().expect("bare thread");
+    probe_event();
+    let log = String::from_utf8(logs.0.lock().expect("log lock").clone()).expect("utf8");
+    assert_eq!(
+        log.matches("a probe whose callsite").count(),
+        1,
+        "the capture must see the event: {log:?}"
+    );
+}
+
 fn timed<T>(message: T) -> Request<T> {
     let mut request = Request::new(message);
     request.set_timeout(CALLER);
@@ -78,13 +130,7 @@ async fn answers_unavailable_from_a_lock_timeout<T>(
     rpc: &str,
     call: impl std::future::Future<Output = Result<T, Status>>,
 ) {
-    let logs = Captured::default();
-    let _guard = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_writer(logs.clone())
-            .with_ansi(false)
-            .finish(),
-    );
+    let (_guard, logs) = capturing();
     let started = Instant::now();
     let answered = tokio::time::timeout(DROPPED_AT, call)
         .await
