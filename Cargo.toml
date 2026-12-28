@@ -33,7 +33,7 @@ description = "The memory module's -db twin: the only writer of memories, servin
 # `v0.9.0` PROBES `vector` AND `fulltext-bm25` ON POSTGRESQL (memory M10):
 # `probe::pg::probe_into` adds both answers to the report `boot::engine`
 # asserts from server identity, and M11 requires `fulltext-bm25` (pg_textsearch).
-yadgar-store = { git = "https://github.com/yadgarhq/store.git", tag = "v0.9.0", features = [
+yadgar-store = { git = "https://github.com/yadgarhq/store.git", tag = "v0.9.1", features = [
   "postgres",
 ] }
 # In tonic 0.14 prost codegen moved out to tonic-prost; there is no "prost"
@@ -57,7 +57,7 @@ tonic-prost = "0.14"
 prost = "0.14"
 prost-types = "0.14"
 # The shared instrumentation seam (D67), pinned by release tag like every in-org crate.
-yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.0", features = ["grpc"] }
+yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.2", features = ["grpc"] }
 # WHICH SIGNALS END THIS PROCESS, decided once for the estate rather than once
 # per repository (ADR-0526's pin, D19's rule). `boot::shutdown` was the fifth
 # copy of one function and the only one that did not match the other four, which
