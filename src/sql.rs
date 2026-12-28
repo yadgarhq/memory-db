@@ -63,7 +63,48 @@ pub fn scope_of(scope: &Option<Scope>) -> Result<&Scope, Status> {
         no_nul("scope.project_ids", project)?;
     }
     read_set_of(scope)?;
+    scope_bounds(scope)?;
     Ok(scope)
+}
+
+/// Entries in `Scope.team_ids` (yaadgaar 1312).
+pub const MAX_TEAM_IDS: usize = 256; // ADR-0569-EXCEPTION(CB): contract bound, not a knob.
+/// One `Scope.team_ids` entry, in code points. A legal team id is
+/// "yadgar:team:" plus a 63-character name (75), and iam-db's `iam_team.id` is
+/// VARCHAR(96). NEVER 64: it would lock out members of legal teams.
+pub const MAX_TEAM_ID: usize = 96; // ADR-0569-EXCEPTION(CB): contract bound, not a knob.
+/// `Scope.request_id`, in code points.
+pub const MAX_REQUEST_ID: usize = 128; // ADR-0569-EXCEPTION(CB): contract bound, not a knob.
+/// `Scope.instance_id`, in code points.
+pub const MAX_INSTANCE_ID: usize = 128; // ADR-0569-EXCEPTION(CB): contract bound, not a knob.
+
+/// The caller-supplied scope strings no column bounds, checked before any
+/// connection is taken. Each refusal is `INVALID_ARGUMENT` naming the field.
+/// Lengths count code points, never bytes. (`validate::scope_widths` bounds
+/// `user_id` and `project_id` against their columns, on the write paths.)
+fn scope_bounds(scope: &Scope) -> Result<(), Status> {
+    bound("scope.request_id", &scope.request_id, MAX_REQUEST_ID)?;
+    bound("scope.instance_id", &scope.instance_id, MAX_INSTANCE_ID)?;
+    if scope.team_ids.len() > MAX_TEAM_IDS {
+        return Err(Status::invalid_argument(format!(
+            "scope.team_ids holds {} ids; at most {MAX_TEAM_IDS} are allowed",
+            scope.team_ids.len()
+        )));
+    }
+    for team in &scope.team_ids {
+        bound("scope.team_ids", team, MAX_TEAM_ID)?;
+    }
+    Ok(())
+}
+
+fn bound(field: &str, value: &str, max: usize) -> Result<(), Status> {
+    let n = value.chars().count();
+    if n > max {
+        return Err(Status::invalid_argument(format!(
+            "{field} is {n} code points; at most {max} are allowed"
+        )));
+    }
+    Ok(())
 }
 
 /// PostgreSQL `TEXT` cannot hold U+0000, and the server refuses such a bound
