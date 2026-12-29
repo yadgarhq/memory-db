@@ -2,9 +2,10 @@
 //!
 //! One RPC is one transaction (D5), and scope is enforced on every path rather
 //! than trusted from the caller. The operations live next door — `read` for the
-//! three that answer questions by id or page, `search` for the BM25 search,
+//! three that answer questions by id or page, `search` for the two-arm search,
 //! `write` for the three that change a record, `heat` for `AdjustHeat`,
-//! `heat_targets` for `ListHeatTargets` —
+//! `heat_targets` for `ListHeatTargets`, `embedding` for `ListEmbeddingWork`
+//! and `SetEmbedding` —
 //! because what a handler does HERE is read the caller's deadline, start a
 //! `Call`, hand off, and record what came back.
 
@@ -221,5 +222,23 @@ impl MemoryDbService for MemoryDb {
     ) -> Result<Response<ListHeatTargetsResponse>, Status> {
         let caller = caller_common_name(&request);
         self.list_heat_targets_as(caller.as_deref(), request).await
+    }
+
+    /// The same gate as `list_heat_targets` (MO16 (a), `crate::embedding`).
+    async fn list_embedding_work(
+        &self,
+        request: Request<ListEmbeddingWorkRequest>,
+    ) -> Result<Response<ListEmbeddingWorkResponse>, Status> {
+        let caller = caller_common_name(&request);
+        self.list_embedding_work_as(caller.as_deref(), request)
+            .await
+    }
+
+    async fn set_embedding(
+        &self,
+        request: Request<SetEmbeddingRequest>,
+    ) -> Result<Response<SetEmbeddingResponse>, Status> {
+        let caller = caller_common_name(&request);
+        self.set_embedding_as(caller.as_deref(), request).await
     }
 }

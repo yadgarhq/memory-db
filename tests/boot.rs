@@ -1,7 +1,8 @@
-//! D7's engine check against real servers (M2, M11, ADR-1638): PostgreSQL 17
-//! with pg_textsearch passes, PostgreSQL 17 without it is refused naming
-//! `fulltext-bm25`, a MariaDB server is refused naming the engine, and the boot
-//! log names `fulltext-bm25` and not `vector`.
+//! D7's engine check against real servers (M2, M11, M18, ADR-1638):
+//! PostgreSQL 17 with pg_textsearch and pgvector passes, PostgreSQL 17 without
+//! pg_textsearch is refused naming `fulltext-bm25`, without pgvector it is
+//! refused naming `vector`, a MariaDB server is refused naming the engine, and
+//! the boot log names both.
 
 mod support;
 
@@ -166,10 +167,29 @@ async fn postgresql_17_without_pg_textsearch_is_refused_naming_fulltext_bm25() {
     assert!(message.contains("pg_textsearch"), "{message}");
 }
 
-/// The boot log, from the real binary against the real server: the check
-/// passes and the line names `fulltext-bm25` (M11) and not `vector` (M18).
+/// M18: with pg_textsearch and without pgvector the report does not satisfy
+/// what this module requires, and the refusal names `vector`.
 #[tokio::test]
-async fn the_boot_log_names_fulltext_bm25_and_not_vector() {
+async fn postgresql_17_without_pgvector_is_refused_naming_vector() {
+    let name = "memory_db_boot_check_no_vector";
+    support::fresh_boot_database_without_extension(name).await;
+    support::create_extensions(name, &["pg_textsearch"]).await;
+    let (user, password, host, port, _) = parts();
+    let report = engine::check(&config(&host, port, name, &user), &Secret::new(password))
+        .await
+        .expect("the engine itself is PostgreSQL 17");
+    let err = report
+        .satisfies(&engine::required())
+        .expect_err("vector is required");
+    let message = err.to_string();
+    assert!(message.contains("vector"), "{message}");
+    assert!(!message.contains("fulltext-bm25"), "{message}");
+}
+
+/// The boot log, from the real binary against the real server: the check
+/// passes and the line names `fulltext-bm25` (M11) and `vector` (M18).
+#[tokio::test]
+async fn the_boot_log_names_fulltext_bm25_and_vector() {
     let name = "memory_db_boot_log";
     support::fresh_boot_database(name).await;
     let dir = std::env::temp_dir().join(format!("memory-db-boot-log-{}", std::process::id()));
@@ -186,10 +206,9 @@ async fn the_boot_log_names_fulltext_bm25_and_not_vector() {
     let _ = std::fs::remove_dir_all(&dir);
 
     assert!(
-        line.contains("transactions,fulltext-bm25,row-locking"),
+        line.contains("transactions,vector,fulltext-bm25,row-locking"),
         "{line}"
     );
-    assert!(!line.contains("vector"), "{line}");
 }
 
 /// The real binary on a database without pg_textsearch exits non-zero before

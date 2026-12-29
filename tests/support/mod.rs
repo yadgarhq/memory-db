@@ -157,21 +157,42 @@ impl World {
     }
 }
 
-/// `CREATE EXTENSION pg_textsearch` in the per-test database `name`.
+/// The extensions the chart creates (ADR-1821, ADR-1824): pg_textsearch from
+/// M11, `vector` (pgvector) from M18.
+pub const EXTENSIONS: [&str; 2] = ["pg_textsearch", "vector"];
+
+/// `CREATE EXTENSION` for every one of [`EXTENSIONS`] in the per-test
+/// database `name`.
 ///
-/// The CHART creates the extension in a real deployment (ADR-1821), never a
+/// The CHART creates the extensions in a real deployment (ADR-1821), never a
 /// migration, so a test stands in for the chart here. Migration 3's `bm25`
-/// index and the boot's `fulltext-bm25` requirement both need it. The CI
-/// engine preloads the library and the test DSN is a superuser.
+/// index, migrations 4 and 5's `vector` column and HNSW index, and the boot's
+/// `fulltext-bm25` and `vector` requirements all need them. The CI engine
+/// preloads pg_textsearch and the test DSN is a superuser.
 pub async fn create_extension(name: &str) {
+    create_extensions(name, &EXTENSIONS).await;
+}
+
+/// `CREATE EXTENSION` for each of `extensions` in `name`, and no other: a boot
+/// test that must be refused for want of one creates the rest.
+pub async fn create_extensions(name: &str, extensions: &[&str]) {
     assert_test_db_name(name);
     let mut conn = sqlx::PgConnection::connect(&format!("{}/{name}", base()))
         .await
         .expect("connect to the per-test database");
-    sqlx::raw_sql("CREATE EXTENSION IF NOT EXISTS pg_textsearch")
+    for extension in extensions {
+        assert!(
+            EXTENSIONS.contains(extension),
+            "{extension} is not one the chart creates"
+        );
+        // AUDIT: `extension` is one of the literals in EXTENSIONS, checked above.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE EXTENSION IF NOT EXISTS {extension}"
+        )))
         .execute(&mut conn)
         .await
-        .expect("CREATE EXTENSION pg_textsearch: the engine must preload it");
+        .unwrap_or_else(|e| panic!("CREATE EXTENSION {extension}: the engine must carry it: {e}"));
+    }
     conn.close().await.expect("close");
 }
 

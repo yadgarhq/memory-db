@@ -213,6 +213,14 @@ impl MemoryDb {
         if clears_anchor {
             query.push(", anchor_reason = NULL");
         }
+        // M18: new content clears the vector, its checkpoint and its model, so
+        // the row returns to `ListEmbeddingWork`. No other path touches them
+        // (`UpdateMemoryRequest.update_mask`).
+        if mask.fields.contains(&Field::Content) {
+            query.push(
+                ", embedding = NULL, embedding_checkpoint_sha256 = NULL, embedding_model = NULL",
+            );
+        }
         cas.push_where(&mut query, version);
         query.push(
             " RETURNING id, version, project_id, owner_user_id, team_id, visibility, \

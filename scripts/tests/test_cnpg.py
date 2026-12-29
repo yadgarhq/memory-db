@@ -87,11 +87,10 @@ EXPECTED_ENGINE_IMAGE = (
     "@sha256:4d4962a4017d73da265455ef63442c77d6125aaa2a854f21cb0705e30440d2de"
 )
 EXPECTED_PRELOAD = ["pg_textsearch"]
-# `vector` is NOT created yet (review ruling, M24 option a): at first sync the
-# OLD 17.11 primary, whose image already ships pgvector, can reconcile the
-# `Database` before CloudNativePG recreates the pod, and CNPG never runs ALTER
-# EXTENSION UPDATE when `version` is unset. vector arrives with M18.
-EXPECTED_EXTENSIONS = ["pg_textsearch"]
+# `vector` arrives with memory M18, unversioned (ADR-1824 rule 1): every image
+# that can be primary while M18 rolls out is the P10b image above, which ships
+# pgvector 1.0.0, so CloudNativePG cannot create it at another version.
+EXPECTED_EXTENSIONS = ["pg_textsearch", "vector"]
 EXPECTED_DATABASE_TERMS = 5
 
 # How many terms each comparison below puts side by side. Asserted rather than

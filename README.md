@@ -12,11 +12,12 @@ memory module), ADR-1638 (PostgreSQL). The build plan is
 
 ## What this release serves
 
-Stages M2 to M4, M11, M14 and M26 of the plan: boot, TLS, the schema and the chart (M2);
+Stages M2 to M4, M11, M14, M18 and M26 of the plan: boot, TLS, the schema and the chart (M2);
 `CreateMemory`, `GetMemory`, `BatchGetMemories` and `ListMemories` (M3);
 `UpdateMemory` and `DeleteMemory` (M4); `SearchMemories`, the BM25 arm on
-pg_textsearch (M11); `AdjustHeat` (M14); `ListHeatTargets` (M26). All nine
-`MemoryDbService` RPCs are served. Update and delete are compare-and-set on `expect_version`, by the owner
+pg_textsearch (M11); `AdjustHeat` (M14); the embedding columns,
+`ListEmbeddingWork`, `SetEmbedding` and the vector arm of `SearchMemories`
+(M18); `ListHeatTargets` (M26). All eleven `MemoryDbService` RPCs are served. Update and delete are compare-and-set on `expect_version`, by the owner
 only, whatever the visibility; a deleted or expired memory refuses both with the same text as a
 missing one. `SearchMemories` reads through the same predicate as the other
 reads, scores with `-(content <@> q)` (ADR-1825) and writes nothing.
@@ -30,11 +31,25 @@ none, answers `PERMISSION_DENIED` before a row is read (MO16 (a)). The
 listener therefore needs `tls.clientAuth` `optional` or `required` for `memory`
 to reach it.
 
-| Migration | Name                  | What it does                                                                                                                                 |
-| --------- | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1         | `create_memory`       | The memory row: `Meta` columns, `content TEXT`, `tags JSONB` (tag ids, ADR-1796), `heat`, `stability`, `anchor_reason` at most 1,024 bytes   |
-| 2         | `memory_write_claim`  | The idempotency claim table, in `yadgar-store`'s PostgreSQL claim-unit shape (ADR-1620); `idem_key` is `VARCHAR(255)`, fingerprints 32 bytes |
-| 3         | `memory_bm25_english` | The `bm25` index on `content`, `text_config = 'english'` (ADR-1825). The index only: the chart creates the extension (ADR-1821)              |
+`ListEmbeddingWork` and `SetEmbedding` (M18, ADR-1639) pass the same gate.
+`ListEmbeddingWork` returns the live rows of every owner with no vector, or a
+vector under another checkpoint, in id order (0 gives 64, at most 256), within
+4,194,304 encoded bytes. `SetEmbedding` stores a 384-wide vector (ADR-1875)
+only while the row is still at `for_version`, and changes no version. An
+`UpdateMemory` of `content` clears the vector. With a 384-wide
+`query_embedding`, `SearchMemories` also runs the vector arm (HNSW, cosine,
+`SET LOCAL hnsw.iterative_scan = relaxed_order` and `hnsw.ef_search = 200`,
+ADR-1832) over the rows embedded under the query's checkpoint, under the same
+read predicate, and fuses the two arms by reciprocal rank fusion (k = 60).
+`score_kind` is BM25, COSINE or HYBRID by the arms that found the hit (MO7 (a)).
+
+| Migration | Name                       | What it does                                                                                                                                 |
+| --------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1         | `create_memory`            | The memory row: `Meta` columns, `content TEXT`, `tags JSONB` (tag ids, ADR-1796), `heat`, `stability`, `anchor_reason` at most 1,024 bytes   |
+| 2         | `memory_write_claim`       | The idempotency claim table, in `yadgar-store`'s PostgreSQL claim-unit shape (ADR-1620); `idem_key` is `VARCHAR(255)`, fingerprints 32 bytes |
+| 3         | `memory_bm25_english`      | The `bm25` index on `content`, `text_config = 'english'` (ADR-1825). The index only: the chart creates the extension (ADR-1821)              |
+| 4         | `memory_embedding_columns` | `embedding VECTOR(384)`, `embedding_checkpoint_sha256 TEXT` and `embedding_model TEXT`, all nullable (ADR-1639, ADR-1875)                    |
+| 5         | `memory_embedding_hnsw`    | `hnsw (embedding vector_cosine_ops)` at m 16 and ef_construction 64 (ADR-1832)                                                               |
 
 Ids and keys are `COLLATE "C"`: byte equality (ADR-1808) and byte order.
 Migrations are appended, never edited; `tests/migrations_frozen.rs` pins each
@@ -63,10 +78,11 @@ is refused with a sentence that names the engine. The check reads
 recording the version it saw. On the same connection, `yadgar-store` v0.9.0's
 `probe::pg::probe_into` probes `vector` and `fulltext-bm25`.
 
-This release requires `transactions`, `row-locking` and `fulltext-bm25` (M11).
-A database without the `pg_textsearch` extension refuses the boot, naming
-`fulltext-bm25`, before any migration runs. The chart creates the extension
-(ADR-1821); no migration does. `vector` is probed and not required until M18.
+This release requires `transactions`, `row-locking`, `fulltext-bm25` (M11) and
+`vector` (M18). A database without the `pg_textsearch` extension refuses the
+boot, naming `fulltext-bm25`, and one without `vector` (pgvector) refuses it,
+naming `vector`, before any migration runs. The chart creates both extensions
+(ADR-1821); no migration does.
 
 ## Installing
 
@@ -93,7 +109,7 @@ cargo test
 ```
 
 The engine needs pg_textsearch preloaded: use the estate's image (ADR-1821),
-not upstream `postgres:17`. Each test creates the extension in its own database,
+not upstream `postgres:17`. Each test creates both extensions in its own database,
 so the DSN's user must be a superuser.
 
 The tests read `YADGAR_TEST_PG_DSN` and never `YADGAR_TEST_DSN`, which stays the

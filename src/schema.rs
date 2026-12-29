@@ -21,6 +21,8 @@ pub fn migrations() -> Result<MigrationSet, MigrationError> {
         create_memory(),
         memory_write_claim(),
         memory_bm25_english(),
+        memory_embedding_columns(),
+        memory_embedding_hnsw(),
     ])
 }
 
@@ -116,6 +118,52 @@ fn memory_bm25_english() -> Migration {
         name: "memory_bm25_english".into(),
         sql: "CREATE INDEX memory_bm25_english ON memory USING bm25 (content) \
               WITH (text_config = 'english')"
+            .into(),
+    }
+}
+
+/// The embedding columns (M18, ADR-1639, ADR-1875). ONE statement, so the
+/// argocd E4 classifier can judge it (class C once yaadgaar #1172 admits
+/// `VECTOR(n)`).
+///
+/// - `embedding` is `VECTOR(384)`: all-MiniLM-L6-v2's width (ADR-1875,
+///   MO6 (a)). The column refuses a vector of any other width, whoever
+///   writes it. A model with another width needs a new column and a full
+///   re-embed (MO6).
+/// - `embedding_checkpoint_sha256` is the embed model manifest's SHA-256,
+///   as `recall/v1` `query_embedding_checkpoint_sha256`. `TEXT`, not the
+///   plan's `CHAR(64)`: `SetEmbeddingRequest` lists no refusal for a longer
+///   value, and `CHAR(64)` would answer one with SQLSTATE 22001 (ADR-1621).
+/// - `embedding_model` is the model name, for diagnosis only (ADR-1664).
+/// - All three are nullable with no default, so every row starts unembedded
+///   and `ListEmbeddingWork` finds it.
+/// - THE TYPE ONLY. The `vector` extension is the chart's to create
+///   (ADR-1821), and the boot requires `vector` before it migrates.
+fn memory_embedding_columns() -> Migration {
+    Migration {
+        version: 4,
+        name: "memory_embedding_columns".into(),
+        sql: "ALTER TABLE memory ADD COLUMN embedding VECTOR(384) NULL, \
+              ADD COLUMN embedding_checkpoint_sha256 TEXT NULL, \
+              ADD COLUMN embedding_model TEXT NULL"
+            .into(),
+    }
+}
+
+/// The HNSW index the vector arm reads (M18, ADR-1832): cosine distance, at
+/// m 16 and ef_construction 64. ONE statement (class B once yaadgaar #1172
+/// admits the operator class).
+///
+/// Every `embedding` is NULL when it is built, so the build reads the table
+/// and indexes nothing: it is not `CONCURRENTLY`, because `yadgar-store`
+/// runs each migration in a transaction. The name is
+/// [`crate::search::HNSW_INDEX`].
+fn memory_embedding_hnsw() -> Migration {
+    Migration {
+        version: 5,
+        name: "memory_embedding_hnsw".into(),
+        sql: "CREATE INDEX memory_embedding_hnsw ON memory USING hnsw \
+              (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64)"
             .into(),
     }
 }
