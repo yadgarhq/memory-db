@@ -10,12 +10,15 @@
 //! `DeleteMemory`, owner-only compare-and-set writes; M11 serves
 //! `SearchMemories`, the BM25 arm on pg_textsearch; M14 serves `AdjustHeat`,
 //! the version-neutral heat write; M26 serves `ListHeatTargets`, the heat
-//! module's enumeration, behind the per-RPC caller gate.
+//! module's enumeration, behind the per-RPC caller gate; M18 adds the
+//! embedding columns, `ListEmbeddingWork` and `SetEmbedding` behind the same
+//! gate, and the vector arm of `SearchMemories`.
 
 #![forbid(unsafe_code)]
 
 pub mod boot;
 pub mod caller;
+pub mod embedding;
 pub mod heat;
 pub mod heat_targets;
 pub mod project_arm;
@@ -46,6 +49,14 @@ pub mod pb {
         pub mod memory {
             pub mod v1 {
                 tonic::include_proto!("yadgar.memory.v1");
+            }
+        }
+        /// For `ScoreKind` alone (`MemoryHit.score_kind`, M17): memory-db
+        /// makes no recall call. recall.proto's other types are generated and
+        /// unused here.
+        pub mod recall {
+            pub mod v1 {
+                tonic::include_proto!("yadgar.recall.v1");
             }
         }
         /// For `TagIdSet` alone (`SearchMemoriesRequest.require_tags`):

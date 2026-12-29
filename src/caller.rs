@@ -9,8 +9,8 @@
 //! **ONLY THE CROSS-OWNER VERBS ARE GATED.** Every other `MemoryDbService`
 //! verb enforces reach from the request's `Scope` in its statement. A verb
 //! whose `Scope` is telemetry only (MO16) has no reach of its own, so it is
-//! admitted from [`MEMORY_CALLER`] alone. Today that is `ListHeatTargets`
-//! (M26); the embedding verbs (M18) join it when they are built.
+//! admitted from [`MEMORY_CALLER`] alone: `ListHeatTargets` (M26),
+//! `ListEmbeddingWork` and `SetEmbedding` (M18).
 //!
 //! **NO NAME IS A REFUSAL.** `caller_common_name` answers `None` for a
 //! cleartext listener, a listener running `clientAuth: "off"` or `optional`

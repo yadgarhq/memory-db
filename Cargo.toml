@@ -100,6 +100,10 @@ sqlx = { version = "0.9", default-features = false, features = [
   "postgres",
   "macros",
 ] }
+# pgvector's `Vector` for sqlx (memory M18, ADR-1638): binds `SetEmbedding`'s
+# vector and the query vector against the `vector(384)` column. Its sqlx range
+# (>= 0.8, < 0.10) resolves to the one sqlx above, so the tree keeps one sqlx.
+pgvector = { version = "0.4", features = ["sqlx"] }
 # NO `signal` FEATURE. It was here for `boot::shutdown`'s own `signal::unix`
 # calls, and those are `yadgar-lifecycle`'s now — that crate declares the feature
 # it needs. Cargo features are additive, so the built tree is unchanged; what is

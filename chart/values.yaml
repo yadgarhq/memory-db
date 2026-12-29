@@ -227,17 +227,20 @@ database:
     # `Database`. An adopter who brings their own PostgreSQL
     # (`database.create: false`) creates the extensions themselves.
     #
-    # `vector` IS NOT LISTED YET, though the image carries it: it arrives with
-    # memory M18. Moving off an image that already shipped pgvector, the old
-    # primary can reconcile the `Database` before CloudNativePG replaces its pod,
-    # and an extension created there keeps the OLD version, because CloudNativePG
-    # runs no ALTER EXTENSION UPDATE when no `version` is named.
+    # `vector` (pgvector) is listed from memory M18, WITHOUT a `version`
+    # (ADR-1824 rule 1). CloudNativePG runs no ALTER EXTENSION UPDATE when no
+    # `version` is named, so an extension created by an older primary keeps the
+    # older version. That cannot happen here: the image above is the only one
+    # that can be primary while M18 rolls out, and it ships pgvector 1.0.0. A
+    # change of image that ships another pgvector must name the `version`
+    # (ADR-1824 rule 2). The boot requires both extensions.
     #
     # The object is named `<cluster>-<database.name>`, so while it renders,
     # `database.name` must be one DNS-1123 label of at most 63 characters
     # (render-checks.yaml).
     extensions:
       - pg_textsearch
+      - vector
 
     # ONE instance. More instances are CloudNativePG streaming replicas; the
     # two-replica invariant in this estate is about the SERVICES, and this

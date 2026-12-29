@@ -1,6 +1,7 @@
 //! The schema: migrations 1 and 2 (M2 of `plans/the-memory-module.md`),
-//! migration 3's `bm25` index (M11, ADR-1825), and the constraints PostgreSQL
-//! enforces itself (D82: a contract binds where it is enforced).
+//! migration 3's `bm25` index (M11, ADR-1825), migrations 4 and 5's embedding
+//! columns and HNSW index (M18, ADR-1832, ADR-1875), and the constraints
+//! PostgreSQL enforces itself (D82: a contract binds where it is enforced).
 //!
 //! Every insert here goes straight to the table. M2 has no RPC that writes a
 //! row, and the point is what the ENGINE refuses, whoever the writer is.
@@ -81,9 +82,9 @@ async fn insert_claim(pool: &PgPool, user: &str, key: &str) -> Result<(), sqlx::
 }
 
 #[tokio::test]
-async fn an_empty_database_boots_to_migration_3_with_both_tables() {
+async fn an_empty_database_boots_to_migration_5_with_both_tables() {
     let w = World::fresh("memory_db_migration_boot").await;
-    assert_eq!(w.applied, 3, "migrations 1-3 apply, and no other");
+    assert_eq!(w.applied, 5, "migrations 1-5 apply, and no other");
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.tables \
          WHERE table_schema = current_schema() AND table_name IN ('memory', 'memory_write') \
@@ -274,7 +275,7 @@ async fn a_second_migrate_applies_nothing() {
     )
     .await
     .expect("migrate again");
-    assert_eq!(again, 3);
+    assert_eq!(again, 5);
 }
 
 /// Migration 3 (M11): a `bm25` index on `content` in the text configuration
@@ -303,10 +304,79 @@ async fn migration_3_builds_a_bm25_index_on_content_in_english() {
     assert!(def.contains("(content)"), "{def}");
 }
 
-/// No migration creates the extension: the chart does (ADR-1821). No
+/// Migration 4 (M18): `embedding vector(384)` (ADR-1875's width),
+/// `embedding_checkpoint_sha256` and `embedding_model`, all nullable, with no
+/// default, so every existing row starts unembedded.
+#[tokio::test]
+async fn migration_4_adds_the_three_nullable_embedding_columns() {
+    let w = World::fresh("memory_db_migration_embedding_columns").await;
+    let p = &w.pool;
+
+    let embedding: (String, bool, Option<String>) = sqlx::query_as(
+        "SELECT format_type(a.atttypid, a.atttypmod), NOT a.attnotnull,          pg_get_expr(d.adbin, d.adrelid) FROM pg_attribute a          LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum          WHERE a.attrelid = 'memory'::regclass AND a.attname = 'embedding'",
+    )
+    .fetch_one(p)
+    .await
+    .expect("memory.embedding is a column");
+    assert_eq!(embedding, ("vector(384)".to_string(), true, None));
+
+    for name in ["embedding_checkpoint_sha256", "embedding_model"] {
+        let c = column(p, "memory", name).await;
+        assert_eq!(c.data_type, "text", "{name}");
+        assert!(c.nullable, "{name} must be nullable");
+        assert_eq!(c.default, None, "{name}");
+    }
+
+    // A vector of another width is refused by the column itself (D82).
+    insert_memory(p, "m-width", "").await.expect("row");
+    let err = sqlx::query("UPDATE memory SET embedding = '[1,2,3]' WHERE id = 'm-width'")
+        .execute(p)
+        .await
+        .expect_err("a 3-wide vector does not fit vector(384)");
+    assert_eq!(code(&err), "22000", "{err}");
+}
+
+/// Migration 5 (M18, ADR-1832): `hnsw (embedding vector_cosine_ops)` at m 16
+/// and ef_construction 64, the one index on `embedding`.
+#[tokio::test]
+async fn migration_5_builds_an_hnsw_cosine_index_on_embedding() {
+    let w = World::fresh("memory_db_migration_hnsw").await;
+    let rows: Vec<(String, String, Option<Vec<String>>, String)> = sqlx::query_as(
+        "SELECT c.relname::text, am.amname::text, c.reloptions::text[],          pg_get_indexdef(c.oid) FROM pg_index i          JOIN pg_class c ON c.oid = i.indexrelid          JOIN pg_am am ON am.oid = c.relam          WHERE i.indrelid = 'memory'::regclass AND pg_get_indexdef(c.oid) LIKE '%embedding%'",
+    )
+    .fetch_all(&w.pool)
+    .await
+    .expect("indexes");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let (name, method, options, def) = &rows[0];
+    assert_eq!(name, "memory_embedding_hnsw");
+    assert_eq!(method, "hnsw");
+    assert_eq!(
+        options.as_deref(),
+        Some(&["m=16".to_string(), "ef_construction=64".to_string()][..])
+    );
+    assert!(def.contains("(embedding vector_cosine_ops)"), "{def}");
+}
+
+/// Each new migration is ONE statement, so the argocd E4 classifier can judge
+/// it (one statement per migration; yaadgaar #1172 widens its classes B and C
+/// for the type and the operator class).
+#[test]
+fn migrations_4_and_5_are_one_statement_each() {
+    let set = yadgar_memory_db::schema::migrations().expect("set");
+    for m in set.pending_after(3) {
+        assert!(
+            !m.sql.trim_end().trim_end_matches(';').contains(';'),
+            "migration {} holds more than one statement",
+            m.version
+        );
+    }
+}
+
+/// No migration creates an extension: the chart does (ADR-1821). No
 /// migration's SQL holds `CREATE EXTENSION`.
 #[test]
-fn migration_3_does_not_create_the_extension() {
+fn no_migration_creates_an_extension() {
     let set = yadgar_memory_db::schema::migrations().expect("set");
     for m in set.pending_after(0) {
         assert!(
