@@ -2,7 +2,7 @@
 name = "yadgar-memory-db"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.100.1"
+rust-version = "1.101.0"
 license = "Apache-2.0"
 description = "The memory module's -db twin: the only writer of memories, serving MemoryDbService over gRPC on PostgreSQL."
 
