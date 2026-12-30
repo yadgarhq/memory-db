@@ -115,18 +115,65 @@ async fn list(
     list_as(world, Some(MEMORY_CALLER), page_size, page_token).await
 }
 
-/// Every row, following `next_page_token` to the end, with the page sizes.
-async fn all_pages(world: &World, page_size: i32) -> (Vec<GraphOutboxRow>, Vec<usize>) {
-    let (mut rows, mut sizes, mut token) = (Vec::new(), Vec::new(), String::new());
+/// Every page, following `next_page_token` to the end.
+///
+/// A page that carries a token and no row, a token that does not move, or
+/// more pages than rows fails here rather than looping: a drain that stalls
+/// is a failed test, not a hung one.
+async fn pages(world: &World, page_size: i32) -> Vec<ListGraphOutboxResponse> {
+    let total = outbox_count(world).await as usize;
+    let (mut pages, mut token) = (Vec::<ListGraphOutboxResponse>::new(), String::new());
     loop {
         let answer = list(world, page_size, &token).await.expect("page");
-        sizes.push(answer.rows.len());
-        rows.extend(answer.rows);
-        if answer.next_page_token.is_empty() {
-            return (rows, sizes);
+        let next = answer.next_page_token.clone();
+        pages.push(answer);
+        if next.is_empty() {
+            return pages;
         }
-        token = answer.next_page_token;
+        assert!(
+            !pages.last().expect("a page").rows.is_empty(),
+            "a page with a next_page_token holds no row: the drain stalls"
+        );
+        assert_ne!(next, token, "the next_page_token did not move");
+        assert!(pages.len() <= total, "more pages than rows");
+        token = next;
     }
+}
+
+/// Every row, following `next_page_token` to the end, with the page sizes.
+async fn all_pages(world: &World, page_size: i32) -> (Vec<GraphOutboxRow>, Vec<usize>) {
+    let pages = pages(world, page_size).await;
+    let sizes = pages.iter().map(|p| p.rows.len()).collect();
+    (pages.into_iter().flat_map(|p| p.rows).collect(), sizes)
+}
+
+/// One INDEX row per entry of `bytes`, past the service, the `n`th row's
+/// content `bytes[n]` long. Returns the keys in ascending order.
+async fn sized(world: &World, bytes: &[i32]) -> Vec<(String, i64)> {
+    let mut ids: Vec<String> = bytes
+        .iter()
+        .map(|_| format!("yadgar:memory:{}", uuid::Uuid::now_v7()))
+        .collect();
+    ids.sort();
+    sqlx::query(
+        "INSERT INTO memory_graph_outbox (memory_id, version, kind, meta, content, tags)
+         SELECT m, 1, 1, $3, repeat('x', n), '[\"yadgar:tag:a\"]'::jsonb
+         FROM UNNEST($1::text[], $2::int[]) AS t(m, n)",
+    )
+    .bind(&ids)
+    .bind(bytes)
+    .bind(Meta::default().encode_to_vec())
+    .execute(&world.pool)
+    .await
+    .expect("sized outbox");
+    ids.into_iter().map(|id| (id, 1)).collect()
+}
+
+/// The keys of `rows`, in the order they came.
+fn keys_of(rows: &[GraphOutboxRow]) -> Vec<(String, i64)> {
+    rows.iter()
+        .map(|r| (r.memory_id.clone(), r.version as i64))
+        .collect()
 }
 
 fn key(memory_id: &str, version: u64) -> OutboxKey {
@@ -499,6 +546,67 @@ async fn pages_of_500_over_1201_rows_hold_500_500_and_201_in_key_order() {
     assert_eq!(rows[0].kind, GraphOutboxKind::Index as i32);
     assert_eq!(rows[0].content, "bulk");
     assert!(rows[0].meta.is_some() && rows[0].created_at.is_some());
+}
+
+/// The most bytes one `ListGraphOutboxResponse` encodes to (erratum, #1446).
+const BUDGET: usize = 4_194_304;
+
+#[tokio::test]
+async fn a_page_is_cut_by_bytes_before_rows() {
+    let world = World::fresh("memory_db_go_bytes").await;
+    // Three rows of 1.5 MiB pass 4 MiB; two fit.
+    let keys = sized(&world, &[1_572_864; 5]).await;
+    let pages = pages(&world, 500).await;
+    let sizes: Vec<usize> = pages.iter().map(|p| p.rows.len()).collect();
+    assert_eq!(sizes, [2, 2, 1], "cut by bytes, before 500 rows");
+    let rows: Vec<GraphOutboxRow> = pages.iter().flat_map(|p| p.rows.clone()).collect();
+    assert_eq!(keys_of(&rows), keys, "every row once, in key order");
+    let mut start = 0;
+    for page in &pages {
+        assert!(page.encoded_len() <= BUDGET, "{}", page.encoded_len());
+        let end = start + page.rows.len();
+        if end < rows.len() {
+            // One row more, with the token that page would carry, passes.
+            let longer = ListGraphOutboxResponse {
+                rows: rows[start..=end].to_vec(),
+                next_page_token: if end + 1 < rows.len() {
+                    format!("{}/{}", rows[end].memory_id, rows[end].version)
+                } else {
+                    String::new()
+                },
+            };
+            assert!(longer.encoded_len() > BUDGET, "the longest prefix");
+        }
+        start = end;
+    }
+}
+
+#[tokio::test]
+async fn a_row_over_the_budget_comes_back_alone_and_the_drain_moves_on() {
+    let world = World::fresh("memory_db_go_oversized").await;
+    // Content at the 4,194,304-byte payload bound, plus Meta, tags and
+    // framing, between two small rows.
+    let keys = sized(&world, &[10, BUDGET as i32, 10]).await;
+    let pages = pages(&world, 500).await;
+    let sizes: Vec<usize> = pages.iter().map(|p| p.rows.len()).collect();
+    assert_eq!(sizes, [1, 1, 1]);
+    assert!(pages[1].encoded_len() > BUDGET);
+    assert_eq!(pages[1].rows[0].content.len(), BUDGET, "returned whole");
+    assert!(!pages[1].next_page_token.is_empty(), "more rows follow");
+    let rows: Vec<GraphOutboxRow> = pages.into_iter().flat_map(|p| p.rows).collect();
+    assert_eq!(keys_of(&rows), keys, "every row once, in key order");
+
+    // The oversized row first, and the oversized row last.
+    let world = World::fresh("memory_db_go_oversized_ends").await;
+    let first = sized(&world, &[BUDGET as i32, 10]).await;
+    let answer = list(&world, 500, "").await.expect("first page");
+    assert_eq!(keys_of(&answer.rows), first[..1]);
+    assert!(!answer.next_page_token.is_empty(), "more rows follow");
+    let world = World::fresh("memory_db_go_oversized_alone").await;
+    let alone = sized(&world, &[BUDGET as i32]).await;
+    let answer = list(&world, 500, "").await.expect("only page");
+    assert_eq!(keys_of(&answer.rows), alone);
+    assert!(answer.next_page_token.is_empty(), "no row follows");
 }
 
 #[tokio::test]
