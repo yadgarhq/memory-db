@@ -3,7 +3,8 @@
 //! **CREATE.**
 //! The fields `CreateMemoryRequest`'s comment names, and only those: content,
 //! tags (in order), source_path, provenance_agent, is_anchor, anchor_reason,
-//! valid_until, meta.visibility and meta.team_id. `scope` and `idempotency`
+//! valid_until, meta.visibility, meta.team_id and meta.derived_from (in order;
+//! D26 lineage, appended only when non-empty). `scope` and `idempotency`
 //! are excluded, ignored `Meta` fields are excluded, and refused fields never
 //! reach a claim. `meta.visibility` is the value AS SENT, before the default
 //! resolves it: a retry under the same key replays the first answer even if
@@ -45,6 +46,16 @@ pub fn create(memory: &Memory) -> Vec<u8> {
     out.push(9);
     out.extend_from_slice(&meta.visibility.to_le_bytes());
     string(&mut out, 10, &meta.team_id);
+    // Tagged and appended only when non-empty, so a create that names no
+    // lineage fingerprints as it did before `derived_from` was stored and an
+    // in-flight claim still replays across the upgrade.
+    if !meta.derived_from.is_empty() {
+        out.push(11);
+        out.extend_from_slice(&(meta.derived_from.len() as u64).to_le_bytes());
+        for urn in &meta.derived_from {
+            string(&mut out, 12, urn);
+        }
+    }
     out
 }
 

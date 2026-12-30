@@ -33,7 +33,7 @@ pub const COLUMNS: &str = concat!(
     micros!("created_at", "created_us"),
     ", ",
     micros!("updated_at", "updated_us"),
-    ", content, tags, source_path, provenance_agent, heat, stability, is_anchor, \
+    ", content, tags, derived_from, source_path, provenance_agent, heat, stability, is_anchor, \
      anchor_reason, ",
     micros!("valid_until", "valid_until_us"),
 );
@@ -56,6 +56,7 @@ pub fn timestamp(micros: i64) -> Timestamp {
 
 pub fn memory(row: &PgRow) -> Result<Memory, Status> {
     let tags: Json<Vec<String>> = row.try_get("tags").map_err(internal)?;
+    let derived_from: Json<Vec<String>> = row.try_get("derived_from").map_err(internal)?;
     let owner: String = row.try_get("owner_user_id").map_err(internal)?;
     Ok(Memory {
         meta: Some(Meta {
@@ -73,7 +74,7 @@ pub fn memory(row: &PgRow) -> Result<Memory, Status> {
             updated_at: Some(timestamp(row.try_get("updated_us").map_err(internal)?)),
             // Every read filters `deleted_at IS NULL`, so a returned row is live.
             deleted_at: None,
-            derived_from: Vec::new(),
+            derived_from: derived_from.0,
         }),
         content: row.try_get("content").map_err(internal)?,
         tags: tags.0,

@@ -74,6 +74,112 @@ async fn meta_id_and_version_on_input_are_ignored() {
 }
 
 #[tokio::test]
+async fn derived_from_is_stored_in_order_and_read_back_by_get() {
+    let world = World::fresh("memory_db_create_derived_from").await;
+    let lineage = vec![
+        "yadgar:memory:b".to_string(),
+        "yadgar:memory:a".to_string(),
+        "yadgar:wiki:c".to_string(),
+    ];
+    let memory = Memory {
+        meta: Some(Meta {
+            derived_from: lineage.clone(),
+            ..Default::default()
+        }),
+        ..c1()
+    };
+    let meta = world
+        .create(&s1(), memory)
+        .await
+        .expect("a non-empty derived_from is stored, not refused")
+        .meta
+        .expect("meta");
+    assert_eq!(meta.derived_from, lineage, "CreateMemory answers it");
+    let stored = world
+        .get(&s1(), &meta.id)
+        .await
+        .expect("get")
+        .meta
+        .expect("meta");
+    assert_eq!(
+        stored.derived_from, lineage,
+        "GetMemory returns it, in order"
+    );
+}
+
+#[tokio::test]
+async fn derived_from_is_empty_when_the_create_names_none() {
+    let world = World::fresh("memory_db_create_derived_from_empty").await;
+    let meta = world
+        .create(&s1(), c1())
+        .await
+        .expect("create")
+        .meta
+        .expect("meta");
+    assert!(meta.derived_from.is_empty());
+    let stored = world
+        .get(&s1(), &meta.id)
+        .await
+        .expect("get")
+        .meta
+        .expect("meta");
+    assert!(stored.derived_from.is_empty());
+}
+
+#[tokio::test]
+async fn an_update_keeps_derived_from_and_answers_it() {
+    let world = World::fresh("memory_db_update_derived_from").await;
+    let lineage = vec!["yadgar:memory:a".to_string()];
+    let memory = Memory {
+        meta: Some(Meta {
+            derived_from: lineage.clone(),
+            ..Default::default()
+        }),
+        ..c1()
+    };
+    let id = world.created(&s1(), memory).await;
+    let updated = world
+        .update(
+            &s1(),
+            &id,
+            1,
+            Memory {
+                content: "c2".into(),
+                ..Default::default()
+            },
+            &["content"],
+        )
+        .await
+        .expect("update")
+        .meta
+        .expect("meta");
+    assert_eq!(updated.derived_from, lineage);
+    let stored = world
+        .get(&s1(), &id)
+        .await
+        .expect("get")
+        .meta
+        .expect("meta");
+    assert_eq!(stored.derived_from, lineage);
+}
+
+#[tokio::test]
+async fn a_derived_from_entry_with_a_nul_is_refused() {
+    let world = World::fresh("memory_db_create_derived_from_nul").await;
+    let memory = Memory {
+        meta: Some(Meta {
+            derived_from: vec!["a\u{0}b".into()],
+            ..Default::default()
+        }),
+        ..c1()
+    };
+    let status = world.create(&s1(), memory).await.expect_err("NUL");
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert!(status.message().contains("derived_from"), "{status:?}");
+    assert_eq!(world.rows().await, 0);
+}
+
+#[tokio::test]
 async fn an_anchor_and_its_reason_read_back() {
     let world = World::fresh("memory_db_create_anchor").await;
     let memory = Memory {

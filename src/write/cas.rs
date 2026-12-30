@@ -224,7 +224,7 @@ impl MemoryDb {
         cas.push_where(&mut query, version);
         query.push(
             " RETURNING id, version, project_id, owner_user_id, team_id, visibility, \
-             created_by, updated_by, \
+             created_by, updated_by, derived_from, \
              (EXTRACT(EPOCH FROM created_at) * 1000000)::BIGINT AS created_us, \
              (EXTRACT(EPOCH FROM updated_at) * 1000000)::BIGINT AS updated_us",
         );
@@ -355,6 +355,7 @@ fn push_set(query: &mut Builder, field: Field, memory: &Memory, mask: &Mask) {
 fn meta(row: &sqlx::postgres::PgRow) -> Result<Meta, Failure> {
     let get = |e: sqlx::Error| Failure::Status(internal(e));
     let version: i64 = row.try_get("version").map_err(get)?;
+    let derived_from: sqlx::types::Json<Vec<String>> = row.try_get("derived_from").map_err(get)?;
     Ok(Meta {
         id: row.try_get("id").map_err(get)?,
         version: u64::try_from(version)
@@ -368,7 +369,7 @@ fn meta(row: &sqlx::postgres::PgRow) -> Result<Meta, Failure> {
         created_at: Some(timestamp(row.try_get("created_us").map_err(get)?)),
         updated_at: Some(timestamp(row.try_get("updated_us").map_err(get)?)),
         deleted_at: None,
-        derived_from: Vec::new(),
+        derived_from: derived_from.0,
     })
 }
 
