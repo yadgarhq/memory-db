@@ -52,6 +52,10 @@ content and tag ids on an INDEX row; a FORGET row carries the `Meta` alone.
 A replay, a refused write, `AdjustHeat` and `SetEmbedding` write no row.
 `ListGraphOutbox` returns every unacked row of every owner in
 `(memory_id, version)` order (0 gives 500, at most 1,000) and writes nothing.
+A page is also cut by bytes: it holds the longest prefix whose encoded response
+fits 4,194,304 bytes, its `next_page_token` included, so it can hold fewer rows
+than `page_size`. A single row over that budget comes back alone, with a
+`next_page_token` when more rows follow (erratum, yaadgaar #1446).
 `AckGraphOutbox` deletes the rows it names (0 to 1,000 keys; a version of 0 is
 `INVALID_ARGUMENT`; a key with no row is OK). Both pass the same gate as
 `ListHeatTargets`.

@@ -36,7 +36,15 @@
 //! `<memory_id>/<version>`. The page query compares `(memory_id, version)` as
 //! a row and orders by the same pair, under the column's one collation, so it
 //! is a range read of `memory_graph_outbox_pkey` with no sort.
+//!
+//! **A PAGE IS CUT BY BYTES BEFORE ROWS** (erratum, yaadgaar #1446). A page
+//! holds the longest key-ordered prefix whose encoded response, its
+//! `next_page_token` included, fits [`LIST_RESPONSE_BUDGET`], the bound
+//! `ListEmbeddingWork` has: `fit` measures each row with prost's
+//! `encoded_len`. A single row over the budget comes back alone and whole,
+//! with a token when more rows follow, so the drain never stalls on it.
 
+use prost::encoding::encoded_len_varint;
 use prost::Message as _;
 use sqlx::types::Json;
 use sqlx::{PgPool, Postgres, Row as _, Transaction};
@@ -47,6 +55,7 @@ use yadgar_telemetry::observe::Call;
 use yadgar_telemetry::pb::yadgar::telemetry::v1::Kind;
 
 use crate::caller::admit;
+use crate::embedding::LIST_RESPONSE_BUDGET;
 use crate::pb::yadgar::common::v1::Meta;
 use crate::pb::yadgar::memory::v1::{
     AckGraphOutboxRequest, AckGraphOutboxResponse, GraphOutboxKind, GraphOutboxRow,
@@ -190,14 +199,11 @@ impl MemoryDb {
             page_query("", after.as_ref().map(|(id, v)| (id.as_str(), *v)), limit)
         })
         .await?;
-        let more = found.len() > limit as usize;
-        let rows = found
-            .iter()
-            .take(limit as usize)
-            .map(row)
-            .collect::<Result<Vec<_>, Status>>()?;
+        let mut rows = found.iter().map(row).collect::<Result<Vec<_>, Status>>()?;
+        let read = rows.len();
+        rows.truncate(fit(&rows, limit as usize, LIST_RESPONSE_BUDGET));
         let next_page_token = match rows.last() {
-            Some(last) if more => format!("{}{TOKEN_SEPARATOR}{}", last.memory_id, last.version),
+            Some(last) if rows.len() < read => token(last),
             _ => String::new(),
         };
         Ok(ListGraphOutboxResponse {
@@ -275,6 +281,38 @@ fn keys(req: &AckGraphOutboxRequest) -> Result<(Vec<String>, Vec<i64>), Status> 
     checked.sort();
     checked.dedup();
     Ok(checked.into_iter().unzip())
+}
+
+/// How many of `found`, the page query's rows in key order (one more than
+/// the page when a next page exists), the page holds (erratum, #1446).
+///
+/// The longest prefix, at most `limit` rows, whose encoded
+/// `ListGraphOutboxResponse` fits `budget`: each row framed as one
+/// `repeated GraphOutboxRow rows = 1` element, and the `next_page_token`
+/// the page carries when a row of `found` is left out. The first row is
+/// held even when it alone passes `budget`, so a drain never stalls on it.
+fn fit(found: &[GraphOutboxRow], limit: usize, budget: usize) -> usize {
+    let framed = |len: usize| 1 + encoded_len_varint(len as u64) + len;
+    let mut size = 0;
+    let mut held = 0;
+    for row in found.iter().take(limit) {
+        size += framed(row.encoded_len());
+        let token_len = if held + 1 < found.len() {
+            framed(token(row).len())
+        } else {
+            0
+        };
+        if held > 0 && size + token_len > budget {
+            break;
+        }
+        held += 1;
+    }
+    held
+}
+
+/// The page token for a page whose last row is `last`.
+fn token(last: &GraphOutboxRow) -> String {
+    format!("{}{TOKEN_SEPARATOR}{}", last.memory_id, last.version)
 }
 
 fn row(row: &sqlx::postgres::PgRow) -> Result<GraphOutboxRow, Status> {
@@ -386,74 +424,4 @@ fn after(token: &str) -> Result<Option<(String, i64)>, Status> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{after, keys, page_size};
-    use crate::pb::yadgar::memory::v1::{AckGraphOutboxRequest, OutboxKey};
-    use tonic::Code;
-
-    const ID: &str = "yadgar:memory:0192f3c1-8a4e-7c2d-9b11-00000000000a";
-
-    #[test]
-    fn page_sizes() {
-        assert_eq!(page_size(0).ok(), Some(500));
-        assert_eq!(page_size(1).ok(), Some(1));
-        assert_eq!(page_size(1_000).ok(), Some(1_000));
-        assert_eq!(page_size(5_000).ok(), Some(1_000));
-        assert_eq!(page_size(-1).unwrap_err().code(), Code::InvalidArgument);
-    }
-
-    #[test]
-    fn tokens() {
-        assert_eq!(after("").ok(), Some(None));
-        assert_eq!(
-            after(&format!("{ID}/2")).ok(),
-            Some(Some((ID.to_string(), 2)))
-        );
-        for bad in [
-            "x".to_string(),
-            ID.to_string(),
-            format!("{ID}/"),
-            format!("{ID}/0"),
-            format!("{ID}/01"),
-            format!("{ID}/+1"),
-            format!("{ID}/-1"),
-            format!("{ID}/9223372036854775808"),
-            format!("{}/1", ID.to_ascii_uppercase()),
-            "yadgar:task:0192f3c1-8a4e-7c2d-9b11-00000000000a/1".to_string(),
-        ] {
-            assert_eq!(
-                after(&bad).unwrap_err().code(),
-                Code::InvalidArgument,
-                "{bad}"
-            );
-        }
-    }
-
-    fn key(id: &str, version: u64) -> OutboxKey {
-        OutboxKey {
-            memory_id: id.into(),
-            version,
-        }
-    }
-
-    #[test]
-    fn ack_keys_are_sorted_deduplicated_and_bounded() {
-        let req = AckGraphOutboxRequest {
-            scope: None,
-            keys: vec![key("b", 1), key("a", 2), key("b", 1), key("a", u64::MAX)],
-        };
-        let (ids, versions) = keys(&req).expect("keys");
-        assert_eq!(ids, ["a", "b"]);
-        assert_eq!(versions, [2, 1]);
-        let zero = AckGraphOutboxRequest {
-            scope: None,
-            keys: vec![key("a", 1), key("b", 0)],
-        };
-        assert_eq!(keys(&zero).unwrap_err().code(), Code::InvalidArgument);
-        let many = AckGraphOutboxRequest {
-            scope: None,
-            keys: (0..1_001).map(|i| key(&i.to_string(), 1)).collect(),
-        };
-        assert_eq!(keys(&many).unwrap_err().code(), Code::InvalidArgument);
-    }
-}
+mod tests;
