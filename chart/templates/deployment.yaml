@@ -318,13 +318,12 @@ spec:
               value: {{ .Values.tls.clientAuth | quote }}
             {{- end }}
             {{- if kindIs "map" .Values.projectValidation }}
-            # THE PROJECT READ ARM'S TWO KNOBS (ADR-1672, MO17 (a)), RENDERED
-            # UNCONDITIONALLY: the binary reads both with no default and refuses
-            # to boot without them. The arm is on only when both are
-            # `enforcing`. `templates/render-checks.yaml` refuses an absent or
-            # unknown value by name before this renders.
-            - name: PROJECT_VALIDATION_MODE
-              value: {{ .Values.projectValidation.mode | quote }}
+            # THE PROJECT READ ARM'S KNOB (ADR-1672, MO17 (a)), RENDERED
+            # UNCONDITIONALLY: the binary reads it with no default and refuses
+            # to boot without it. The arm is on only when it is `enforcing`.
+            # `templates/render-checks.yaml` refuses an absent or unknown value
+            # by name before this renders. `projectValidation.mode` is not
+            # rendered: the binary ignores it (ADR-1894, yaadgaar #1170).
             - name: PROJECT_VALIDATION_ORG_GRANTS
               value: {{ .Values.projectValidation.orgGrants | quote }}
             {{- end }}

@@ -271,26 +271,31 @@ database:
       limits:
         memory: 768Mi
 
-# THE PROJECT READ ARM (ADR-1672, MO17 (a)), and NO DEFAULT FOR EITHER KEY.
+# THE PROJECT READ ARM (ADR-1672, MO17 (a)), and NO DEFAULT FOR THE KEY.
 #
 # A memory stored with visibility PROJECT is readable by every member of its
 # project. memory-db reads no membership table (D3): it relies on the gateway
 # refusing a caller who is not a member of `Scope.project_id` before the call
-# arrives. The gateway does that only when its own `projectValidation.mode`
-# and `projectValidation.orgGrants` are both `enforcing`; under `counting` it
-# lets a non-member through and only counts it. So memory-db serves the
-# PROJECT arm only when THIS chart states both as `enforcing`. With either one
-# `counting`, a PROJECT memory reads as owner-only.
+# arrives. The gateway always enforces project membership (ADR-1785); its one
+# knob left is `projectValidation.orgGrants`, which decides whether it checks
+# the team grant of an org-project reader. So memory-db serves the PROJECT arm
+# only when THIS chart states `orgGrants` as `enforcing`. With `counting`, a
+# PROJECT memory reads as owner-only.
 #
-# Set both to what the gateway's chart states, `"counting"` or `"enforcing"`.
-# They render PROJECT_VALIDATION_MODE and PROJECT_VALIDATION_ORG_GRANTS, which
-# the binary reads with no default (ADR-0569) and refuses to boot without.
-# `chart/values.schema.json` requires the block, `templates/render-checks.yaml`
-# refuses any other value by name, and `chart/ci/values.yaml` states
-# `counting` so every shared gate that renders this chart offline has a value.
+# Set it to what the gateway's chart states, `"counting"` or `"enforcing"`.
+# It renders PROJECT_VALIDATION_ORG_GRANTS, which the binary reads with no
+# default (ADR-0569) and refuses to boot without.
+# `chart/values.schema.json` requires the block and the key,
+# `templates/render-checks.yaml` refuses any other value by name, and
+# `chart/ci/values.yaml` states `counting` so every shared gate that renders
+# this chart offline has a value.
+#
+# `projectValidation.mode` is DEPRECATED and ignored (ADR-1894, yaadgaar #1170):
+# the schema still accepts it so a parent that has not stopped setting it
+# renders, but nothing renders it and the binary does not read it. Remove it
+# from your values.
 #
 # projectValidation:
-#   mode: "enforcing"
 #   orgGrants: "enforcing"
 
 # THE OTHER TRANSPORT THIS POD HAS, and the one `database.sslMode` says nothing
