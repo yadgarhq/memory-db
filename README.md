@@ -56,6 +56,11 @@ A page is also cut by bytes: it holds the longest prefix whose encoded response
 fits 4,194,304 bytes, its `next_page_token` included, so it can hold fewer rows
 than `page_size`. A single row over that budget comes back alone, with a
 `next_page_token` when more rows follow (erratum, yaadgaar #1446).
+The page is read length first, as `ListEmbeddingWork` reads: one read takes
+every column but `content` and `octet_length(content)` in its place, the cut is
+made from those lengths, and a second read in the same REPEATABLE READ, READ
+ONLY transaction takes the content of the page's rows alone. A call holds at
+most one page's content, not `page_size + 1` contents (yaadgaar #1447).
 `AckGraphOutbox` deletes the rows it names (0 to 1,000 keys; a version of 0 is
 `INVALID_ARGUMENT`; a key with no row is OK). Both pass the same gate as
 `ListHeatTargets`.
