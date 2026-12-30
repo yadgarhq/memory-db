@@ -118,3 +118,29 @@ async fn every_rpc_is_served() {
         assert!(status.message().contains("scope"), "{rpc}: {status:?}");
     }
 }
+
+/// M29's two verbs are served, and the cleartext listener presents no client
+/// certificate, so each answers the caller gate's refusal (MO16 (a)), not
+/// `UNIMPLEMENTED`, before the lazy pool is touched.
+#[tokio::test]
+async fn the_graph_outbox_verbs_are_served_behind_the_gate() {
+    let channel = serve().await;
+    for (rpc, status) in [
+        (
+            "ListGraphOutbox",
+            call(
+                &channel,
+                "ListGraphOutbox",
+                ListGraphOutboxRequest::default(),
+            )
+            .await,
+        ),
+        (
+            "AckGraphOutbox",
+            call(&channel, "AckGraphOutbox", AckGraphOutboxRequest::default()).await,
+        ),
+    ] {
+        assert_eq!(status.code(), Code::PermissionDenied, "{rpc}: {status:?}");
+        assert!(status.message().contains(rpc), "{rpc}: {status:?}");
+    }
+}

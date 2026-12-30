@@ -15,7 +15,7 @@
 use yadgar_memory_db::schema;
 use yadgar_store::migrate::Migration;
 
-const FROZEN: [(u64, &str, &str); 11] = [
+const FROZEN: [(u64, &str, &str); 12] = [
     (
         1,
         "create_memory",
@@ -70,6 +70,11 @@ const FROZEN: [(u64, &str, &str); 11] = [
         11,
         "memory_write_rpc_created_at_index",
         "9237fc179833b9dbe4e5edba5cb8d98deabe88872bc4dc8777f2fa6745e31659",
+    ),
+    (
+        12,
+        "memory_graph_outbox",
+        "2a98dd8b33b7ea97ac1c8067f8ce1a4550927b8b1c9175f339284c26e6780923",
     ),
 ];
 

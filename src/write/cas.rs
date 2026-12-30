@@ -42,6 +42,7 @@ use yadgar_store::idem::{self, Claim, ClaimTable, Claimed};
 
 use super::mask::{self, Field, Mask};
 use super::{idem_failure, payload, validate, CLAIMS};
+use crate::graph_outbox;
 use crate::pb::yadgar::common::v1::{Meta, Scope};
 use crate::pb::yadgar::memory::v1::*;
 use crate::rows::timestamp;
@@ -224,7 +225,7 @@ impl MemoryDb {
         cas.push_where(&mut query, version);
         query.push(
             " RETURNING id, version, project_id, owner_user_id, team_id, visibility, \
-             created_by, updated_by, derived_from, \
+             created_by, updated_by, derived_from, content, tags, \
              (EXTRACT(EPOCH FROM created_at) * 1000000)::BIGINT AS created_us, \
              (EXTRACT(EPOCH FROM updated_at) * 1000000)::BIGINT AS updated_us",
         );
@@ -238,9 +239,16 @@ impl MemoryDb {
             return Err(refused());
         };
 
-        let response = UpdateMemoryResponse {
-            meta: Some(meta(&row)?),
-        };
+        let meta = meta(&row)?;
+        // M29: content or tags in the mask is a graph INDEX job, with what
+        // is stored at the new version (the other field as it was).
+        if mask.fields.contains(&Field::Content) || mask.fields.contains(&Field::Tags) {
+            let get = |e: sqlx::Error| Failure::Status(internal(e));
+            let content: String = row.try_get("content").map_err(get)?;
+            let tags: Json<Vec<String>> = row.try_get("tags").map_err(get)?;
+            graph_outbox::index(&mut tx, &meta, &content, &tags.0).await?;
+        }
+        let response = UpdateMemoryResponse { meta: Some(meta) };
         cas.record(&mut tx, &response.encode_to_vec()).await?;
         tx.commit().await.map_err(engine)?;
         Ok(response)
@@ -292,11 +300,32 @@ impl MemoryDb {
         query.push(", updated_by = ");
         query.push_bind(cas.scope.user_id.clone());
         cas.push_where(&mut query, version);
-        let done = query.build().execute(&mut *tx).await.map_err(engine)?;
-        if done.rows_affected() == 0 {
+        // M29: the row as stored at the version the delete wrote, for the
+        // FORGET row's `meta`. `DeleteMemoryResponse` stays empty.
+        query.push(
+            " RETURNING id, version, project_id, owner_user_id, team_id, visibility, \
+             created_by, updated_by, derived_from, \
+             (EXTRACT(EPOCH FROM created_at) * 1000000)::BIGINT AS created_us, \
+             (EXTRACT(EPOCH FROM updated_at) * 1000000)::BIGINT AS updated_us, \
+             (EXTRACT(EPOCH FROM deleted_at) * 1000000)::BIGINT AS deleted_us",
+        );
+        let Some(row) = query
+            .build()
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(engine)?
+        else {
             tx.rollback().await.map_err(engine)?;
             return Err(refused());
-        }
+        };
+        let deleted_us: i64 = row
+            .try_get("deleted_us")
+            .map_err(|e| Failure::Status(internal(e)))?;
+        let stored = Meta {
+            deleted_at: Some(timestamp(deleted_us)),
+            ..meta(&row)?
+        };
+        graph_outbox::forget(&mut tx, &stored).await?;
 
         let response = DeleteMemoryResponse {};
         cas.record(&mut tx, &response.encode_to_vec()).await?;
@@ -351,7 +380,8 @@ fn push_set(query: &mut Builder, field: Field, memory: &Memory, mask: &Mask) {
     }
 }
 
-/// The updated row's `Meta`, from the `RETURNING` list.
+/// The updated row's `Meta`, from the `RETURNING` list. `deleted_at` is
+/// `None`: the delete sets it from its own `RETURNING`.
 fn meta(row: &sqlx::postgres::PgRow) -> Result<Meta, Failure> {
     let get = |e: sqlx::Error| Failure::Status(internal(e));
     let version: i64 = row.try_get("version").map_err(get)?;

@@ -12,12 +12,13 @@ memory module), ADR-1638 (PostgreSQL). The build plan is
 
 ## What this release serves
 
-Stages M2 to M4, M11, M14, M18 and M26 of the plan: boot, TLS, the schema and the chart (M2);
+Stages M2 to M4, M11, M14, M18, M26 and M29 of the plan: boot, TLS, the schema and the chart (M2);
 `CreateMemory`, `GetMemory`, `BatchGetMemories` and `ListMemories` (M3);
 `UpdateMemory` and `DeleteMemory` (M4); `SearchMemories`, the BM25 arm on
 pg_textsearch (M11); `AdjustHeat` (M14); the embedding columns,
 `ListEmbeddingWork`, `SetEmbedding` and the vector arm of `SearchMemories`
-(M18); `ListHeatTargets` (M26). All eleven `MemoryDbService` RPCs are served. Update and delete are compare-and-set on `expect_version`, by the owner
+(M18); `ListHeatTargets` (M26); the graph outbox, `ListGraphOutbox` and
+`AckGraphOutbox` (M29). All thirteen `MemoryDbService` RPCs are served. Update and delete are compare-and-set on `expect_version`, by the owner
 only, whatever the visibility; a deleted or expired memory refuses both with the same text as a
 missing one. `SearchMemories` reads through the same predicate as the other
 reads, scores with `-(fa_norm(content) <@> q)`, the query text passed through the
@@ -44,6 +45,17 @@ ADR-1832) over the rows embedded under the query's checkpoint, under the same
 read predicate, and fuses the two arms by reciprocal rank fusion (k = 60).
 `score_kind` is BM25, COSINE or HYBRID by the arms that found the hit (MO7 (a)).
 
+The graph outbox (M29, MO8 (c)) gets one row in the same transaction as each
+create, each update whose mask holds `content` or `tags`, and each delete. The
+row is the snapshot at that version: the encoded `Meta` on every row, and the
+content and tag ids on an INDEX row; a FORGET row carries the `Meta` alone.
+A replay, a refused write, `AdjustHeat` and `SetEmbedding` write no row.
+`ListGraphOutbox` returns every unacked row of every owner in
+`(memory_id, version)` order (0 gives 500, at most 1,000) and writes nothing.
+`AckGraphOutbox` deletes the rows it names (0 to 1,000 keys; a version of 0 is
+`INVALID_ARGUMENT`; a key with no row is OK). Both pass the same gate as
+`ListHeatTargets`.
+
 | Migration | Name                                | What it does                                                                                                                                                               |
 | --------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1         | `create_memory`                     | The memory row: `Meta` columns, `content TEXT`, `tags JSONB` (tag ids, ADR-1796), `heat`, `stability`, `anchor_reason` at most 1,024 bytes                                 |
@@ -57,8 +69,12 @@ read predicate, and fuses the two arms by reciprocal rank fusion (k = 60).
 | 9         | `memory_bm25_fa_norm`               | `memory_bm25_english` again, as `bm25 ((fa_norm(content)))` with `text_config = 'english'` (ADR-1895)                                                                      |
 | 10        | `memory_deleted_at_index`           | Plain btree on `memory (deleted_at)` for the tombstone sweep; not partial, so E4 admits it (yaadgaar #1432)                                                                |
 | 11        | `memory_write_rpc_created_at_index` | Plain btree on `memory_write (rpc, created_at)` for the claim sweep (yaadgaar #1432)                                                                                       |
+| 12        | `memory_graph_outbox`               | The graph outbox: PK `(memory_id, version)`, `kind` 1 INDEX or 2 FORGET, the `meta` snapshot, nullable `content` and `tags`; no FK, no collation named (E4)                |
 
-Ids and keys are `COLLATE "C"`: byte equality (ADR-1808) and byte order.
+Ids and keys are `COLLATE "C"`: byte equality (ADR-1808) and byte order. The one
+exception is `memory_graph_outbox.memory_id`, which names no collation: argocd's
+E4 classifier refuses `COLLATE "C"` in a new table, and the database default is
+deterministic, so equality stays byte equality.
 Migrations are appended, never edited; `tests/migrations_frozen.rs` pins each
 digest.
 

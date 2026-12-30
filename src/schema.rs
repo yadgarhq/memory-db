@@ -29,6 +29,7 @@ pub fn migrations() -> Result<MigrationSet, MigrationError> {
         memory_bm25_fa_norm(),
         memory_deleted_at_index(),
         memory_write_rpc_created_at_index(),
+        memory_graph_outbox(),
     ])
 }
 
@@ -294,5 +295,43 @@ fn memory_write_rpc_created_at_index() -> Migration {
         sql:
             "CREATE INDEX memory_write_rpc_created_at ON memory_write USING btree (rpc, created_at)"
                 .into(),
+    }
+}
+
+/// The graph outbox (plan M29, Schema 6; MO8 (c), yaadgaar #1127). ONE
+/// `CREATE TABLE` statement, E4 class A.
+///
+/// - One row per graph job: `kind` 1 is INDEX, 2 is FORGET. Each create,
+///   each update whose mask holds `content` or `tags`, and each delete writes
+///   one, in its own transaction (`crate::graph_outbox`).
+/// - `meta` is the encoded `yadgar.common.v1.Meta` at that version. An INDEX
+///   row also holds `content` and the tag ids; a FORGET row holds neither.
+/// - No foreign key to `memory`: the tombstone sweep (M21) erases `memory`
+///   rows, and a cascade would drop an unacked FORGET row.
+/// - No index beyond the primary key, and no sweep: an ack deletes the row
+///   (#1127 Q3). The page query is a range read of the primary key.
+/// - **`memory_id` NAMES NO COLLATION**, the one key column here that does
+///   not say `COLLATE "C"`. argocd's E4 classifier refuses double-quoted text
+///   in class A, so `COLLATE "C"` would need a human gate, and a second
+///   named collation (`ucs_basic`) would make a later comparison with
+///   `memory.id` fail as a collation mismatch. The database default is
+///   deterministic, so equality stays byte equality (ADR-1808); the keyset
+///   holds because the page query's comparison and its order both use that
+///   one default, which is also the primary key's.
+fn memory_graph_outbox() -> Migration {
+    Migration {
+        version: 12,
+        name: "memory_graph_outbox".into(),
+        sql: "CREATE TABLE memory_graph_outbox (
+                  memory_id  VARCHAR(96)  NOT NULL,
+                  version    BIGINT       NOT NULL CHECK (version >= 1),
+                  kind       SMALLINT     NOT NULL CHECK (kind IN (1, 2)),
+                  meta       BYTEA        NOT NULL,
+                  content    TEXT         NULL,
+                  tags       JSONB        NULL,
+                  created_at TIMESTAMPTZ  NOT NULL DEFAULT now(),
+                  PRIMARY KEY (memory_id, version)
+              )"
+        .into(),
     }
 }

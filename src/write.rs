@@ -3,6 +3,12 @@
 //! One RPC is one transaction (D5), and the D9 claim is taken inside it with
 //! `yadgar-store`'s ADR-1620 unit on PostgreSQL (`idem::pg`, MQ9 (a)), so a
 //! write and the record that it happened commit together or not at all.
+//!
+//! **THE GRAPH OUTBOX ROW SHARES THE TRANSACTION** (M29, MO8 (c)): each
+//! create, each update of `content` or `tags`, and each delete inserts one
+//! after its `memory` statement and before the claim's `record`. Lock order:
+//! the claim, the `memory` row, the outbox row, the record
+//! ([`crate::graph_outbox`]).
 
 use prost::Message as _;
 use sqlx::types::Json;
@@ -11,6 +17,7 @@ use tonic::Status;
 use yadgar_dial::Deadline;
 use yadgar_store::idem::{self, Claim, ClaimTable, Claimed, IdemError};
 
+use crate::graph_outbox;
 use crate::pb::yadgar::common::v1::{Meta, Scope};
 use crate::pb::yadgar::memory::v1::*;
 use crate::rows::timestamp;
@@ -115,6 +122,11 @@ impl MemoryDb {
                 derived_from: insert.derived_from.clone(),
             }),
         };
+        // The graph outbox row, in this transaction (M29): after the row,
+        // before the claim's record (the lock order in `crate::graph_outbox`).
+        if let Some(meta) = &response.meta {
+            graph_outbox::index(&mut tx, meta, &memory.content, &memory.tags).await?;
+        }
         idem::pg::record(&mut tx, table, claim, &response.encode_to_vec())
             .await
             .map_err(idem_failure)?;

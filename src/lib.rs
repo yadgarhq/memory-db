@@ -12,13 +12,16 @@
 //! the version-neutral heat write; M26 serves `ListHeatTargets`, the heat
 //! module's enumeration, behind the per-RPC caller gate; M18 adds the
 //! embedding columns, `ListEmbeddingWork` and `SetEmbedding` behind the same
-//! gate, and the vector arm of `SearchMemories`.
+//! gate, and the vector arm of `SearchMemories`; M29 adds the graph outbox,
+//! a row in each write's transaction, and `ListGraphOutbox` and
+//! `AckGraphOutbox` behind the same gate.
 
 #![forbid(unsafe_code)]
 
 pub mod boot;
 pub mod caller;
 pub mod embedding;
+pub mod graph_outbox;
 pub mod heat;
 pub mod heat_targets;
 pub mod project_arm;

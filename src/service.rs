@@ -5,7 +5,8 @@
 //! three that answer questions by id or page, `search` for the two-arm search,
 //! `write` for the three that change a record, `heat` for `AdjustHeat`,
 //! `heat_targets` for `ListHeatTargets`, `embedding` for `ListEmbeddingWork`
-//! and `SetEmbedding` —
+//! and `SetEmbedding`, `graph_outbox` for `ListGraphOutbox` and
+//! `AckGraphOutbox` —
 //! because what a handler does HERE is read the caller's deadline, start a
 //! `Call`, hand off, and record what came back.
 
@@ -240,5 +241,22 @@ impl MemoryDbService for MemoryDb {
     ) -> Result<Response<SetEmbeddingResponse>, Status> {
         let caller = caller_common_name(&request);
         self.set_embedding_as(caller.as_deref(), request).await
+    }
+
+    /// The same gate as `list_heat_targets` (MO16 (a), `crate::graph_outbox`).
+    async fn list_graph_outbox(
+        &self,
+        request: Request<ListGraphOutboxRequest>,
+    ) -> Result<Response<ListGraphOutboxResponse>, Status> {
+        let caller = caller_common_name(&request);
+        self.list_graph_outbox_as(caller.as_deref(), request).await
+    }
+
+    async fn ack_graph_outbox(
+        &self,
+        request: Request<AckGraphOutboxRequest>,
+    ) -> Result<Response<AckGraphOutboxResponse>, Status> {
+        let caller = caller_common_name(&request);
+        self.ack_graph_outbox_as(caller.as_deref(), request).await
     }
 }
