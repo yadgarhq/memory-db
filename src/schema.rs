@@ -24,6 +24,11 @@ pub fn migrations() -> Result<MigrationSet, MigrationError> {
         memory_embedding_columns(),
         memory_embedding_hnsw(),
         memory_derived_from(),
+        fa_norm_function(),
+        memory_bm25_english_drop(),
+        memory_bm25_fa_norm(),
+        memory_deleted_at_index(),
+        memory_write_rpc_created_at_index(),
     ])
 }
 
@@ -183,5 +188,111 @@ fn memory_derived_from() -> Migration {
         version: 6,
         name: "memory_derived_from".into(),
         sql: "ALTER TABLE memory ADD COLUMN derived_from JSONB NOT NULL DEFAULT '[]'".into(),
+    }
+}
+
+/// `fa_norm(text)`, the Persian normalisation the BM25 index and its query
+/// share (ADR-1895). ONE statement.
+///
+/// The rules are the measured function's (docs 995c095,
+/// measurements/memory-bm25-language-2026-12-30/run.py), in this order:
+///
+/// 1. `translate`: Arabic yeh U+064A to Persian yeh U+06CC, Arabic kaf U+0643
+///    to keheh U+06A9, heh with yeh U+06C0 to heh U+0647, alef with hamza
+///    above and below (U+0623, U+0625) to alef U+0627, and Arabic-Indic and
+///    Persian digits to ASCII.
+/// 2. The harakat U+064B to U+0652 and tatweel U+0640 are removed.
+/// 3. Arabic comma U+060C, semicolon U+061B, question mark U+061F and the
+///    guillemets U+00AB and U+00BB become a space.
+/// 4. ZWNJ U+200C becomes a space, so a joined plural suffix is its own term.
+///
+/// It never stems. The SQL spells each character literally inside a
+/// single-quoted body: run.py's `$$` body and `\u` escapes are refused by the
+/// argocd E4 lexer, and `tests/search.rs` proves the two texts agree.
+///
+/// - `IMMUTABLE`: an index expression requires it. `PARALLEL SAFE`, as
+///   measured. No `SET search_path`: a SQL function with one is not inlined,
+///   and every function the body calls is in `pg_catalog`.
+/// - A change to these rules is an index rebuild: a NEW migration, never an
+///   edit of this one (ADR-1895 point 4).
+fn fa_norm_function() -> Migration {
+    Migration {
+        version: 7,
+        name: "fa_norm_function".into(),
+        sql: "CREATE FUNCTION fa_norm(t text) RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE \
+              AS 'SELECT replace(regexp_replace(regexp_replace(translate(t, \
+              ''\u{64a}\u{643}\u{6c0}\u{623}\u{625}\
+              \u{660}\u{661}\u{662}\u{663}\u{664}\u{665}\u{666}\u{667}\u{668}\u{669}\
+              \u{6f0}\u{6f1}\u{6f2}\u{6f3}\u{6f4}\u{6f5}\u{6f6}\u{6f7}\u{6f8}\u{6f9}'', \
+              ''\u{6cc}\u{6a9}\u{647}\u{627}\u{627}01234567890123456789''), \
+              ''[\u{64b}\u{64c}\u{64d}\u{64e}\u{64f}\u{650}\u{651}\u{652}\u{640}]'', '''', ''g''), \
+              ''[\u{60c}\u{61b}\u{61f}\u{ab}\u{bb}]'', '' '', ''g''), ''\u{200c}'', '' '')'"
+            .into(),
+    }
+}
+
+/// Migration 3's raw-content index goes, so migration 9 can build the
+/// normalised one under the same name (ADR-1895). ONE statement.
+///
+/// Between this migration and the next no BM25 index exists. The boot
+/// serves nothing until every migration has applied, so no search runs in
+/// that gap; a boot that stops between the two applies migration 9 on the
+/// next start.
+fn memory_bm25_english_drop() -> Migration {
+    Migration {
+        version: 8,
+        name: "memory_bm25_english_drop".into(),
+        sql: "DROP INDEX memory_bm25_english".into(),
+    }
+}
+
+/// The `bm25` index `SearchMemories` scores with, over `fa_norm(content)`
+/// in `text_config = 'english'` (ADR-1895, which supersedes ADR-1825's
+/// raw-content index). ONE statement.
+///
+/// - The name stays [`crate::search::BM25_INDEX`], migration 3's, so
+///   `to_bm25query` names the same index.
+/// - The query side passes its text through the same `fa_norm`
+///   ([`crate::search`]): the index expression and the query function are
+///   one definition.
+/// - Not `CONCURRENTLY`: `yadgar-store` runs each migration in a
+///   transaction.
+fn memory_bm25_fa_norm() -> Migration {
+    Migration {
+        version: 9,
+        name: "memory_bm25_fa_norm".into(),
+        sql: "CREATE INDEX memory_bm25_english ON memory USING bm25 ((fa_norm(content))) \
+              WITH (text_config = 'english')"
+            .into(),
+    }
+}
+
+/// The tombstone sweep's index (yaadgaar #1432): `deleted_at < $1` reads it
+/// instead of the table. ONE statement, one plain btree.
+///
+/// - NOT a partial index (`WHERE deleted_at IS NOT NULL`). argocd's E4
+///   classifier admits `CREATE INDEX ... USING btree (column)` as class B and
+///   refuses `WHERE`, so a partial index would need a human gate. The plain
+///   index also holds a NULL entry per live row; a range scan on
+///   `deleted_at < $1` skips them.
+/// - Not `CONCURRENTLY`: `yadgar-store` runs each migration in a transaction.
+fn memory_deleted_at_index() -> Migration {
+    Migration {
+        version: 10,
+        name: "memory_deleted_at_index".into(),
+        sql: "CREATE INDEX memory_deleted_at ON memory USING btree (deleted_at)".into(),
+    }
+}
+
+/// The claim sweep's index (yaadgaar #1432): `rpc = $1 AND created_at < $2`
+/// reads it instead of the table. `rpc` leads, as the sweep pins it to one
+/// value. ONE statement, one plain btree (E4 class B).
+fn memory_write_rpc_created_at_index() -> Migration {
+    Migration {
+        version: 11,
+        name: "memory_write_rpc_created_at_index".into(),
+        sql:
+            "CREATE INDEX memory_write_rpc_created_at ON memory_write USING btree (rpc, created_at)"
+                .into(),
     }
 }

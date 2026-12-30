@@ -322,7 +322,8 @@ async fn the_score_is_the_negated_bm25_distance() {
     let id = w.created(&s1(), text("rust borrow checker", &[])).await;
     w.created(&s1(), text("python gil", &[])).await;
     let raw: f64 = sqlx::query_scalar(
-        "SELECT content <@> to_bm25query('borrow', 'memory_bm25_english') FROM memory \
+        "SELECT fa_norm(content) <@> to_bm25query(fa_norm('borrow'), 'memory_bm25_english') \
+         FROM memory \
          WHERE id = $1",
     )
     .bind(&id)
@@ -375,6 +376,115 @@ async fn a_query_with_no_match_returns_no_hits() {
     let w = World::fresh("memory_db_search_none").await;
     w.created(&s1(), text("python gil", &[])).await;
     assert!(w.ids(request(&s1(), "borrow", 0)).await.is_empty());
+}
+
+// ── Persian normalisation (ADR-1895) ────────────────────────────────────────
+//
+// The index is `bm25 ((fa_norm(content)))` and the query goes through the same
+// `fa_norm`. Each test below puts the plain form in the content and the variant
+// in the query, so it needs BOTH sides normalised: an index over raw content,
+// or a query passed raw, misses.
+
+/// ZWNJ, U+200C: Persian writes a plural suffix joined by it.
+const ZWNJ: char = '\u{200c}';
+
+/// A ZWNJ plural in the query finds the memory that holds the base form:
+/// «کتاب‌ها» (books) finds «کتاب» (book).
+#[tokio::test]
+async fn a_zwnj_plural_query_finds_the_base_form() {
+    let w = World::fresh("memory_db_search_fa_zwnj").await;
+    let hit = w.created(&s1(), text("کتاب جدید روی میز", &[])).await;
+    w.created(&s1(), text("python gil", &[])).await;
+    let plural = format!("کتاب{ZWNJ}ها");
+    assert_eq!(w.ids(request(&s1(), &plural, 0)).await, [hit]);
+}
+
+/// Arabic yeh (U+064A) and kaf (U+0643) in the query find the Persian yeh
+/// (U+06CC) and keheh (U+06A9) in the content: «كليد» finds «کلید» (key).
+#[tokio::test]
+async fn an_arabic_yeh_and_kaf_query_finds_the_persian_letters() {
+    let w = World::fresh("memory_db_search_fa_yeh_kaf").await;
+    let hit = w.created(&s1(), text("کلید سرور عوض شد", &[])).await;
+    w.created(&s1(), text("python gil", &[])).await;
+    assert_eq!(w.ids(request(&s1(), "كليد", 0)).await, [hit]);
+}
+
+/// The other direction, which only the index side's `fa_norm` covers: a ZWNJ
+/// plural in the content is found by the base form in the query.
+#[tokio::test]
+async fn a_base_form_query_finds_a_zwnj_plural_in_the_content() {
+    let w = World::fresh("memory_db_search_fa_zwnj_content").await;
+    let hit = w
+        .created(&s1(), text(&format!("کتاب{ZWNJ}ها روی میز"), &[]))
+        .await;
+    w.created(&s1(), text("python gil", &[])).await;
+    assert_eq!(w.ids(request(&s1(), "کتاب", 0)).await, [hit]);
+}
+
+/// Persian digits in the query find ASCII digits in the content.
+#[tokio::test]
+async fn persian_digits_in_the_query_find_ascii_digits() {
+    let w = World::fresh("memory_db_search_fa_digits").await;
+    let hit = w.created(&s1(), text("port 5432 is open", &[])).await;
+    w.created(&s1(), text("port 8080 is open", &[])).await;
+    assert_eq!(w.ids(request(&s1(), "۵۴۳۲", 0)).await, [hit]);
+}
+
+/// English keeps the `english` configuration's stemming through `fa_norm`:
+/// «caching servers» finds «cache server».
+#[tokio::test]
+async fn english_stemming_is_unchanged_under_fa_norm() {
+    let w = World::fresh("memory_db_search_fa_english").await;
+    let hit = w
+        .created(&s1(), text("the cache server restarted", &[]))
+        .await;
+    w.created(&s1(), text("python gil", &[])).await;
+    assert_eq!(w.ids(request(&s1(), "caching servers", 0)).await, [hit]);
+}
+
+/// The `< 0` guard holds over the normalised expression: a Farsi row that
+/// shares no term with the query is never returned, however few rows match.
+#[tokio::test]
+async fn a_farsi_row_without_the_term_is_not_returned() {
+    let w = World::fresh("memory_db_search_fa_guard").await;
+    w.created(&s1(), text("سرور پایگاه داده", &[])).await;
+    let plural = format!("کتاب{ZWNJ}ها");
+    assert!(w.ids(request(&s1(), &plural, 0)).await.is_empty());
+}
+
+/// Migration 7's `fa_norm` gives what the measured function gave (docs
+/// 995c095, measurements/memory-bm25-language-2026-12-30/run.py), on a text
+/// holding every character a rule touches. The reference is run.py's text
+/// verbatim, created here under another name: the migration spells the same
+/// rules with literal characters, because the argocd E4 lexer refuses `$` and
+/// a backslash in a string.
+#[tokio::test]
+async fn fa_norm_matches_the_measured_function() {
+    let w = World::fresh("memory_db_search_fa_norm_ref").await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION fa_norm_ref(t text) RETURNS text LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$ \
+         SELECT replace(regexp_replace(regexp_replace(translate(t, 'يكۀأإ٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹', \
+         'یکهاا01234567890123456789'), '[\\u064B-\\u0652\\u0640]', '', 'g'), \
+         '[\\u060C\\u061B\\u061F\\u00AB\\u00BB]', ' ', 'g'), E'\\u200c', ' ') $$",
+    )
+    .execute(&w.pool)
+    .await
+    .expect("reference function");
+    let marks: String = (0x064B..=0x0652u32)
+        .chain([0x0640])
+        .filter_map(char::from_u32)
+        .collect();
+    let input = format!(
+        "يك ۀ أإ ٠١٢٣٤٥٦٧٨٩ ۰۱۲۳۴۵۶۷۸۹ ب{marks}ب «نقل»،قول؛سوال؟ کتاب{ZWNJ}ها ASCII text 42 ؤئء"
+    );
+    let (ours, reference): (String, String) = sqlx::query_as("SELECT fa_norm($1), fa_norm_ref($1)")
+        .bind(&input)
+        .fetch_one(&w.pool)
+        .await
+        .expect("both");
+    assert_eq!(ours, reference, "input {input:?}");
+    assert!(!ours.contains(ZWNJ), "{ours:?}");
+    assert!(ours.contains("یک"), "{ours:?}");
 }
 
 /// The refusals memory.proto states, each before anything is read.

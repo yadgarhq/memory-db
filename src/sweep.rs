@@ -29,10 +29,9 @@
 //! short only when fewer than `limit` unlocked old rows exist.
 //!
 //! **THE ROWS ARE PICKED WITH NO `ORDER BY`**, so a scan stops at the limit
-//! instead of sorting every old row. This module has no index on `deleted_at`
-//! or on `memory_write (rpc, created_at)`: a pass reads the table, and a batch
-//! stops reading at its limit. An index is a migration, which is outside M21's
-//! fence; the follow-up is filed with the PR.
+//! instead of sorting every old row. Migrations 10 and 11 index
+//! `memory (deleted_at)` and `memory_write (rpc, created_at)`, so a pass reads
+//! an index range and a batch stops reading at its limit.
 
 use std::future::Future;
 use std::time::Duration;
