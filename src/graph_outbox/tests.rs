@@ -1,6 +1,7 @@
 //! Unit tests for the page bounds, the token, the ack keys and the byte
 //! budget's cut (`fit`), with no engine.
 
+use super::page::{fit_lens, row_len};
 use super::{after, fit, keys, page_size, token};
 use crate::embedding::LIST_RESPONSE_BUDGET as BUDGET;
 use crate::pb::yadgar::common::v1::Meta;
@@ -154,4 +155,62 @@ fn small_rows_are_cut_at_the_limit_alone() {
     assert_eq!(fit(&found, 2, BUDGET), 2);
     assert_eq!(fit(&found, 5, BUDGET), 3);
     assert_eq!(fit(&[], 500, BUDGET), 0);
+}
+
+/// `row` with its content taken out, and the content's length in bytes, as
+/// the length-first read holds it (#1447).
+fn without_content(row: &GraphOutboxRow) -> (GraphOutboxRow, usize) {
+    let bytes = row.content.len();
+    let head = GraphOutboxRow {
+        content: String::new(),
+        ..row.clone()
+    };
+    (head, bytes)
+}
+
+#[test]
+fn the_length_from_the_parts_is_the_encoded_length() {
+    // Each varint width of the content's length prefix, and empty content.
+    for bytes in [0, 1, 127, 128, 16_383, 16_384, 2_097_151, 2_097_152, BUDGET] {
+        let row = outbox_row(7, bytes);
+        let (head, len) = without_content(&row);
+        assert_eq!(row_len(&head, len), row.encoded_len(), "{bytes}");
+    }
+    // A FORGET row: no content and no tags.
+    let forget = GraphOutboxRow {
+        kind: GraphOutboxKind::Forget as i32,
+        content: String::new(),
+        tags: vec![],
+        ..outbox_row(8, 0)
+    };
+    assert_eq!(row_len(&forget, 0), forget.encoded_len());
+}
+
+#[test]
+fn the_cut_from_lengths_is_the_cut_from_whole_rows() {
+    let cases: Vec<Vec<GraphOutboxRow>> = vec![
+        (0..5).map(|n| outbox_row(n, 1_572_864)).collect(),
+        vec![outbox_row(0, BUDGET), outbox_row(1, 10)],
+        vec![outbox_row(0, 10), outbox_row(1, BUDGET)],
+        (0..3).map(|n| outbox_row(n, 10)).collect(),
+        vec![],
+    ];
+    for found in &cases {
+        let (heads, lens): (Vec<_>, Vec<_>) = found
+            .iter()
+            .map(|row| {
+                let (head, bytes) = without_content(row);
+                let len = row_len(&head, bytes);
+                (head, len)
+            })
+            .unzip();
+        for limit in [1, 2, 500] {
+            assert_eq!(
+                fit_lens(&heads, &lens, limit, BUDGET),
+                fit(found, limit, BUDGET),
+                "{} rows, limit {limit}",
+                found.len()
+            );
+        }
+    }
 }

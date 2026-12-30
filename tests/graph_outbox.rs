@@ -712,6 +712,100 @@ async fn the_page_query_reads_the_key_range_and_sorts_nothing() {
     }
 }
 
+/// The rows the top node of an `EXPLAIN ANALYZE` plan returned: for the
+/// content read, the rows whose content the engine hands to memory-db.
+fn returned(plan: &str) -> usize {
+    let top = plan.lines().next().expect("a plan");
+    let (_, after) = top.split_once("actual rows=").expect("an ANALYZE plan");
+    after
+        .split(|c: char| !c.is_ascii_digit())
+        .next()
+        .and_then(|n| n.parse().ok())
+        .expect("a row count")
+}
+
+#[tokio::test]
+async fn the_page_query_outputs_the_content_length_and_not_the_content() {
+    let world = World::fresh("memory_db_go_lengths").await;
+    let keys = bulk(&world, 4).await;
+    let (id, version) = &keys[1];
+    for token in [None, Some((id.as_str(), *version as u64))] {
+        let plan = yadgar_memory_db::graph_outbox::explain_columns(&world.pool, token, 500)
+            .await
+            .expect("explain");
+        let outputs: Vec<&str> = plan
+            .lines()
+            .filter(|l| l.trim_start().starts_with("Output:"))
+            .collect();
+        assert!(!outputs.is_empty(), "{token:?}: {plan}");
+        for line in outputs {
+            // Every `content` this read outputs is inside `octet_length(`.
+            assert!(line.contains("octet_length("), "{token:?}: {line}");
+            assert_eq!(
+                line.matches("content").count(),
+                line.matches("octet_length(").count(),
+                "{token:?}: the first read outputs content: {line}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_content_read_returns_the_page_and_no_row_after_it() {
+    let world = World::fresh("memory_db_go_content_read").await;
+    // 3 MB, then two rows of 2.5 MB, then 10 bytes: pages of 1, 1 and 2.
+    let keys = sized(&world, &[3_000_000, 2_500_000, 2_500_000, 10]).await;
+    let sizes: Vec<usize> = pages(&world, 500)
+        .await
+        .iter()
+        .map(|p| p.rows.len())
+        .collect();
+    assert_eq!(sizes, [1, 1, 2]);
+    let explain = |after: Option<usize>| {
+        let token = after.map(|n| (keys[n].0.as_str(), keys[n].1 as u64));
+        let pool = world.pool.clone();
+        async move {
+            yadgar_memory_db::graph_outbox::explain_content(&pool, token, 500)
+                .await
+                .expect("explain the content read")
+        }
+    };
+    for (after, page) in [(None, 1), (Some(0), 1), (Some(1), 2)] {
+        let plan = explain(after).await;
+        assert_eq!(returned(&plan), page, "{after:?}: {plan}");
+    }
+}
+
+#[tokio::test]
+async fn the_content_read_reads_the_page_key_range_and_sorts_nothing() {
+    let world = World::fresh("memory_db_go_content_explain").await;
+    let keys = bulk(&world, 10_000).await;
+    sqlx::query("ANALYZE memory_graph_outbox")
+        .execute(&world.pool)
+        .await
+        .expect("analyze");
+    let (mid, mid_version) = &keys[4_999];
+    for token in [None, Some((mid.as_str(), *mid_version as u64))] {
+        let plan = yadgar_memory_db::graph_outbox::explain_content(&world.pool, token, 500)
+            .await
+            .expect("explain");
+        assert!(!plan.contains("Sort"), "{token:?}: {plan}");
+        assert!(!plan.contains("Seq Scan"), "{token:?}: {plan}");
+        assert!(
+            plan.contains("Index Scan using memory_graph_outbox_pkey"),
+            "{token:?}: {plan}"
+        );
+        if token.is_some() {
+            assert!(
+                plan.contains("Index Cond: (ROW((memory_id)::text, version) > ROW("),
+                "{plan}"
+            );
+        }
+        // 500 rows, not the 501st the first read looks ahead to.
+        assert_eq!(returned(&plan), 500, "{token:?}: {plan}");
+    }
+}
+
 // ── AckGraphOutbox ──────────────────────────────────────────────────────────
 
 #[tokio::test]

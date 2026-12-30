@@ -39,15 +39,26 @@
 //!
 //! **A PAGE IS CUT BY BYTES BEFORE ROWS** (erratum, yaadgaar #1446). A page
 //! holds the longest key-ordered prefix whose encoded response, its
-//! `next_page_token` included, fits [`LIST_RESPONSE_BUDGET`], the bound
-//! `ListEmbeddingWork` has: `fit` measures each row with prost's
+//! `next_page_token` included, fits
+//! [`LIST_RESPONSE_BUDGET`](crate::embedding::LIST_RESPONSE_BUDGET), the
+//! bound `ListEmbeddingWork` has: `fit` measures each row with prost's
 //! `encoded_len`. A single row over the budget comes back alone and whole,
 //! with a token when more rows follow, so the drain never stalls on it.
+//!
+//! **THE PAGE IS READ LENGTH FIRST** (yaadgaar #1447), as `ListEmbeddingWork`
+//! reads (`crate::embedding`, `work_once`). The first read returns every
+//! column but `content`, and `octet_length(content)` in its place, which
+//! reads the TOAST pointer and not the value. `fit` cuts the page from those
+//! lengths. The second read returns the content of that prefix alone: the
+//! same key range and order, `LIMIT` the page's row count. Both reads run in
+//! one REPEATABLE READ, READ ONLY transaction, so those rows are exactly the
+//! prefix (each key is checked) and each content belongs to the version
+//! returned beside it. A call holds at most one page's content, not
+//! `page_size + 1` contents of up to 4 MiB each.
 
-use prost::encoding::encoded_len_varint;
 use prost::Message as _;
 use sqlx::types::Json;
-use sqlx::{PgPool, Postgres, Row as _, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::{Request, Response, Status};
 use yadgar_dial::Deadline;
 use yadgar_telemetry::grpc::status_name;
@@ -55,15 +66,13 @@ use yadgar_telemetry::observe::Call;
 use yadgar_telemetry::pb::yadgar::telemetry::v1::Kind;
 
 use crate::caller::admit;
-use crate::embedding::LIST_RESPONSE_BUDGET;
 use crate::pb::yadgar::common::v1::Meta;
 use crate::pb::yadgar::memory::v1::{
     AckGraphOutboxRequest, AckGraphOutboxResponse, GraphOutboxKind, GraphOutboxRow,
     ListGraphOutboxRequest, ListGraphOutboxResponse,
 };
-use crate::rows::timestamp;
 use crate::service::{envelope, MemoryDb, SERVICE};
-use crate::sql::{engine, fetch_all, internal, no_nul, retrying, tel_scope, Builder, Failure};
+use crate::sql::{engine, no_nul, retrying, tel_scope, Failure};
 use crate::txn;
 
 /// The RPC names, on the call record and in the gate's refusal.
@@ -195,21 +204,8 @@ impl MemoryDb {
     ) -> Result<ListGraphOutboxResponse, Status> {
         let limit = page_size(req.page_size)?;
         let after = after(&req.page_token)?;
-        let found = fetch_all(&self.pool, deadline, || {
-            page_query("", after.as_ref().map(|(id, v)| (id.as_str(), *v)), limit)
-        })
-        .await?;
-        let mut rows = found.iter().map(row).collect::<Result<Vec<_>, Status>>()?;
-        let read = rows.len();
-        rows.truncate(fit(&rows, limit as usize, LIST_RESPONSE_BUDGET));
-        let next_page_token = match rows.last() {
-            Some(last) if rows.len() < read => token(last),
-            _ => String::new(),
-        };
-        Ok(ListGraphOutboxResponse {
-            rows,
-            next_page_token,
-        })
+        let after = after.as_ref().map(|(id, v)| (id.as_str(), *v));
+        retrying(deadline, || self.page_once(after, limit, deadline)).await
     }
 
     async fn ack(
@@ -283,98 +279,9 @@ fn keys(req: &AckGraphOutboxRequest) -> Result<(Vec<String>, Vec<i64>), Status> 
     Ok(checked.into_iter().unzip())
 }
 
-/// How many of `found`, the page query's rows in key order (one more than
-/// the page when a next page exists), the page holds (erratum, #1446).
-///
-/// The longest prefix, at most `limit` rows, whose encoded
-/// `ListGraphOutboxResponse` fits `budget`: each row framed as one
-/// `repeated GraphOutboxRow rows = 1` element, and the `next_page_token`
-/// the page carries when a row of `found` is left out. The first row is
-/// held even when it alone passes `budget`, so a drain never stalls on it.
-fn fit(found: &[GraphOutboxRow], limit: usize, budget: usize) -> usize {
-    let framed = |len: usize| 1 + encoded_len_varint(len as u64) + len;
-    let mut size = 0;
-    let mut held = 0;
-    for row in found.iter().take(limit) {
-        size += framed(row.encoded_len());
-        let token_len = if held + 1 < found.len() {
-            framed(token(row).len())
-        } else {
-            0
-        };
-        if held > 0 && size + token_len > budget {
-            break;
-        }
-        held += 1;
-    }
-    held
-}
-
 /// The page token for a page whose last row is `last`.
 fn token(last: &GraphOutboxRow) -> String {
     format!("{}{TOKEN_SEPARATOR}{}", last.memory_id, last.version)
-}
-
-fn row(row: &sqlx::postgres::PgRow) -> Result<GraphOutboxRow, Status> {
-    let version: i64 = row.try_get("version").map_err(internal)?;
-    let meta: Vec<u8> = row.try_get("meta").map_err(internal)?;
-    let tags: Option<Json<Vec<String>>> = row.try_get("tags").map_err(internal)?;
-    let content: Option<String> = row.try_get("content").map_err(internal)?;
-    Ok(GraphOutboxRow {
-        memory_id: row.try_get("memory_id").map_err(internal)?,
-        // The column's CHECK holds it at 1 or more.
-        version: u64::try_from(version).map_err(|_| Status::internal("storage error"))?,
-        kind: i32::from(row.try_get::<i16, _>("kind").map_err(internal)?),
-        meta: Some(Meta::decode(meta.as_slice()).map_err(|e| {
-            tracing::error!(error = %e, "memory-db stored an outbox meta it cannot decode");
-            Status::internal("storage error")
-        })?),
-        content: content.unwrap_or_default(),
-        tags: tags.map(|t| t.0).unwrap_or_default(),
-        created_at: Some(timestamp(row.try_get("created_us").map_err(internal)?)),
-    })
-}
-
-/// The page query, after `prefix` (`""` to run it, `"EXPLAIN "` to plan it).
-/// One more row than the page, to learn whether a next page exists.
-fn page_query(prefix: &str, after: Option<(&str, i64)>, limit: i32) -> Builder {
-    let mut query = Builder::new(format!(
-        "{prefix}SELECT memory_id, version, kind, meta, content, tags, \
-         (EXTRACT(EPOCH FROM created_at) * 1000000)::BIGINT AS created_us \
-         FROM memory_graph_outbox"
-    ));
-    if let Some((id, version)) = after {
-        query.push(" WHERE (memory_id, version) > (");
-        query.push_bind(id.to_string());
-        query.push(", ");
-        query.push_bind(version);
-        query.push(")");
-    }
-    query.push(" ORDER BY memory_id, version LIMIT ");
-    query.push_bind(i64::from(limit) + 1);
-    query
-}
-
-/// The engine's plan for the page query, as text, one line per plan row.
-///
-/// For `tests/graph_outbox.rs`, which asserts that a page reads the
-/// primary-key range from the token onward and sorts nothing. It plans the
-/// same statement the RPC runs.
-pub async fn explain(
-    pool: &PgPool,
-    after: Option<(&str, u64)>,
-    page_size: i32,
-) -> Result<String, sqlx::Error> {
-    let after = after.map(|(id, v)| (id, i64::try_from(v).unwrap_or(i64::MAX)));
-    let rows = page_query("EXPLAIN ", after, page_size)
-        .build()
-        .fetch_all(pool)
-        .await?;
-    let lines = rows
-        .iter()
-        .map(|row| row.try_get::<String, _>(0))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(lines.join("\n"))
 }
 
 /// 0 gives 500, above 1,000 gives 1,000, and a negative size is refused
@@ -423,5 +330,10 @@ fn after(token: &str) -> Result<Option<(String, i64)>, Status> {
     Ok(Some((id.to_string(), version)))
 }
 
+mod page;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+use page::fit;
+pub use page::{explain, explain_columns, explain_content};
