@@ -20,7 +20,8 @@ pg_textsearch (M11); `AdjustHeat` (M14); the embedding columns,
 (M18); `ListHeatTargets` (M26). All eleven `MemoryDbService` RPCs are served. Update and delete are compare-and-set on `expect_version`, by the owner
 only, whatever the visibility; a deleted or expired memory refuses both with the same text as a
 missing one. `SearchMemories` reads through the same predicate as the other
-reads, scores with `-(content <@> q)` (ADR-1825) and writes nothing.
+reads, scores with `-(fa_norm(content) <@> q)`, the query text passed through the
+same `fa_norm` (ADR-1825, ADR-1895), and writes nothing.
 `AdjustHeat` sets `heat = heat * decay + delta` in one statement, by the owner
 only, and leaves `version`, `updated_at` and `updated_by` as they are
 (ADR-1637, ADR-1834); a miss of any kind answers `NOT_FOUND`.
@@ -43,13 +44,17 @@ ADR-1832) over the rows embedded under the query's checkpoint, under the same
 read predicate, and fuses the two arms by reciprocal rank fusion (k = 60).
 `score_kind` is BM25, COSINE or HYBRID by the arms that found the hit (MO7 (a)).
 
-| Migration | Name                       | What it does                                                                                                                                 |
-| --------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1         | `create_memory`            | The memory row: `Meta` columns, `content TEXT`, `tags JSONB` (tag ids, ADR-1796), `heat`, `stability`, `anchor_reason` at most 1,024 bytes   |
-| 2         | `memory_write_claim`       | The idempotency claim table, in `yadgar-store`'s PostgreSQL claim-unit shape (ADR-1620); `idem_key` is `VARCHAR(255)`, fingerprints 32 bytes |
-| 3         | `memory_bm25_english`      | The `bm25` index on `content`, `text_config = 'english'` (ADR-1825). The index only: the chart creates the extension (ADR-1821)              |
-| 4         | `memory_embedding_columns` | `embedding VECTOR(384)`, `embedding_checkpoint_sha256 TEXT` and `embedding_model TEXT`, all nullable (ADR-1639, ADR-1875)                    |
-| 5         | `memory_embedding_hnsw`    | `hnsw (embedding vector_cosine_ops)` at m 16 and ef_construction 64 (ADR-1832)                                                               |
+| Migration | Name                       | What it does                                                                                                                                                               |
+| --------- | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1         | `create_memory`            | The memory row: `Meta` columns, `content TEXT`, `tags JSONB` (tag ids, ADR-1796), `heat`, `stability`, `anchor_reason` at most 1,024 bytes                                 |
+| 2         | `memory_write_claim`       | The idempotency claim table, in `yadgar-store`'s PostgreSQL claim-unit shape (ADR-1620); `idem_key` is `VARCHAR(255)`, fingerprints 32 bytes                               |
+| 3         | `memory_bm25_english`      | The `bm25` index on `content`, `text_config = 'english'` (ADR-1825). The index only: the chart creates the extension (ADR-1821)                                            |
+| 4         | `memory_embedding_columns` | `embedding VECTOR(384)`, `embedding_checkpoint_sha256 TEXT` and `embedding_model TEXT`, all nullable (ADR-1639, ADR-1875)                                                  |
+| 5         | `memory_embedding_hnsw`    | `hnsw (embedding vector_cosine_ops)` at m 16 and ef_construction 64 (ADR-1832)                                                                                             |
+| 6         | `memory_derived_from`      | `derived_from JSONB NOT NULL DEFAULT '[]'` (D26 lineage)                                                                                                                   |
+| 7         | `fa_norm_function`         | `fa_norm(text)`, IMMUTABLE SQL: ZWNJ and Arabic punctuation to a space, Arabic yeh/kaf to Persian, hamza-alef to alef, no harakat, digits to ASCII; never stems (ADR-1895) |
+| 8         | `memory_bm25_english_drop` | Drops migration 3's raw-content index, so migration 9 takes its name (ADR-1895)                                                                                            |
+| 9         | `memory_bm25_fa_norm`      | `memory_bm25_english` again, as `bm25 ((fa_norm(content)))` with `text_config = 'english'` (ADR-1895)                                                                      |
 
 Ids and keys are `COLLATE "C"`: byte equality (ADR-1808) and byte order.
 Migrations are appended, never edited; `tests/migrations_frozen.rs` pins each

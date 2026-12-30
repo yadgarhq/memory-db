@@ -7,18 +7,22 @@
 //! tombstone filter. A row out of reach is never scored and then dropped; it is
 //! never fetched. `exclude_ids` and `require_tags` filter both arms alike.
 //!
-//! **THE BM25 ARM IS ADR-1825's.**
+//! **THE BM25 ARM IS ADR-1825's, OVER ADR-1895's NORMALISED EXPRESSION.**
 //!
 //! ```sql
-//! WHERE <read predicate> AND (content <@> q) < 0
-//! ORDER BY content <@> q, id LIMIT k
+//! -- q = to_bm25query(fa_norm($text), 'memory_bm25_english')
+//! WHERE <read predicate> AND (fa_norm(content) <@> q) < 0
+//! ORDER BY fa_norm(content) <@> q, id LIMIT k
 //! ```
 //!
+//! - The index is `bm25 ((fa_norm(content)))` in `english` (migration 9), and
+//!   the query text passes through the same `fa_norm` (migration 7): a ZWNJ
+//!   plural, an Arabic yeh or kaf, or a Persian digit matches on either side.
 //! - pg_textsearch's `<@>` is negative for a match and lower for a better one.
 //!   The guard `< 0` keeps a non-matching row (score 0) out whatever plan the
 //!   planner picks: the BM25 index scan returns matches only, but a plan
 //!   without it scores every visible row.
-//! - The BM25 score is `-(content <@> q)`, above 0 and higher for a better
+//! - The BM25 score is `-(fa_norm(content) <@> q)`, above 0 and higher for a better
 //!   match, as memory.proto states.
 //! - `id` breaks ties, ascending (memory.proto).
 //! - pg_textsearch's settings stay at their defaults.
@@ -72,7 +76,8 @@ use crate::sql::{
 };
 use crate::txn;
 
-/// Migration 3's index: `to_bm25query` names the index it scores against.
+/// Migration 9's index (migration 3's name): `to_bm25query` names the index
+/// it scores against.
 pub const BM25_INDEX: &str = "memory_bm25_english";
 /// Migration 5's index, the one the vector arm reads.
 pub const HNSW_INDEX: &str = "memory_embedding_hnsw";
@@ -221,15 +226,15 @@ pub async fn hnsw_settings_probe(
 fn lexical(readable: &Readable<'_>, req: &SearchMemoriesRequest, limit: i32) -> Builder {
     let mut query = Builder::new("SELECT id, tags, left(content, ");
     query.push_bind(SNIPPET_BYTES as i32);
-    query.push(") AS head, -(content <@> ");
+    query.push(") AS head, -(fa_norm(content) <@> ");
     bm25(&mut query, &req.query_text);
     query.push(")::float8 AS score FROM memory WHERE ");
     readable.push(&mut query);
-    query.push(" AND (content <@> ");
+    query.push(" AND (fa_norm(content) <@> ");
     bm25(&mut query, &req.query_text);
     query.push(") < 0");
     filters(&mut query, req);
-    query.push(" ORDER BY content <@> ");
+    query.push(" ORDER BY fa_norm(content) <@> ");
     bm25(&mut query, &req.query_text);
     query.push(", id LIMIT ");
     query.push_bind(i64::from(limit));
@@ -377,12 +382,13 @@ fn query_vector(req: &SearchMemoriesRequest) -> Result<Option<pgvector::Vector>,
     Ok(Some(pgvector::Vector::from(values.clone())))
 }
 
-/// `to_bm25query($n, 'memory_bm25_english')`, the query text bound once per
-/// use: PostgreSQL numbers each placeholder as it is bound.
+/// `to_bm25query(fa_norm($n), 'memory_bm25_english')`, the query text bound
+/// once per use: PostgreSQL numbers each placeholder as it is bound. The
+/// query passes through the index expression's own `fa_norm` (ADR-1895).
 fn bm25(query: &mut Builder, text: &str) {
-    query.push("to_bm25query(");
+    query.push("to_bm25query(fa_norm(");
     query.push_bind(text.to_string());
-    query.push(format!(", '{BM25_INDEX}')"));
+    query.push(format!("), '{BM25_INDEX}')"));
 }
 
 /// The longest prefix of `content` that is at most [`SNIPPET_BYTES`] bytes and
