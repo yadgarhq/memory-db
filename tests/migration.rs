@@ -82,9 +82,9 @@ async fn insert_claim(pool: &PgPool, user: &str, key: &str) -> Result<(), sqlx::
 }
 
 #[tokio::test]
-async fn an_empty_database_boots_to_migration_9_with_both_tables() {
+async fn an_empty_database_boots_to_migration_11_with_both_tables() {
     let w = World::fresh("memory_db_migration_boot").await;
-    assert_eq!(w.applied, 9, "migrations 1-9 apply, and no other");
+    assert_eq!(w.applied, 11, "migrations 1-11 apply, and no other");
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.tables \
          WHERE table_schema = current_schema() AND table_name IN ('memory', 'memory_write') \
@@ -282,7 +282,7 @@ async fn a_second_migrate_applies_nothing() {
     )
     .await
     .expect("migrate again");
-    assert_eq!(again, 9);
+    assert_eq!(again, 11);
 }
 
 /// Migrations 3, 8 and 9 (M11, ADR-1895): one `bm25` index, under migration
@@ -310,6 +310,48 @@ async fn the_bm25_index_is_over_fa_norm_content_in_english() {
         Some(&["text_config=english".to_string()][..])
     );
     assert!(def.contains("USING bm25 (fa_norm(content))"), "{def}");
+}
+
+/// The index definition of `index` on `table`, or None when there is none.
+async fn index_def(pool: &PgPool, table: &str, index: &str) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT indexdef FROM pg_indexes \
+         WHERE schemaname = current_schema() AND tablename = $1 AND indexname = $2",
+    )
+    .bind(table)
+    .bind(index)
+    .fetch_optional(pool)
+    .await
+    .expect("pg_indexes")
+}
+
+/// Migration 10 (yaadgaar #1432): the tombstone sweep's `deleted_at < $1`
+/// reads an index, not the table. A plain btree with no `WHERE` and no
+/// expression, the shape argocd's E4 classifier admits as class B.
+#[tokio::test]
+async fn migration_10_indexes_deleted_at() {
+    let w = World::fresh("memory_db_migration_deleted_at_index").await;
+    let def = index_def(&w.pool, "memory", "memory_deleted_at")
+        .await
+        .expect("memory_deleted_at exists");
+    assert!(
+        def.ends_with("USING btree (deleted_at)"),
+        "a plain btree on deleted_at alone: {def}"
+    );
+}
+
+/// Migration 11 (yaadgaar #1432): the claim sweep's `rpc = $1 AND created_at <
+/// $2` reads an index. `rpc` leads, because the sweep pins it to one value.
+#[tokio::test]
+async fn migration_11_indexes_memory_write_rpc_and_created_at() {
+    let w = World::fresh("memory_db_migration_memory_write_index").await;
+    let def = index_def(&w.pool, "memory_write", "memory_write_rpc_created_at")
+        .await
+        .expect("memory_write_rpc_created_at exists");
+    assert!(
+        def.ends_with("USING btree (rpc, created_at)"),
+        "a plain btree on (rpc, created_at), rpc first: {def}"
+    );
 }
 
 /// Migration 4 (M18): `embedding vector(384)` (ADR-1875's width),

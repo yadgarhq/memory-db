@@ -27,6 +27,8 @@ pub fn migrations() -> Result<MigrationSet, MigrationError> {
         fa_norm_function(),
         memory_bm25_english_drop(),
         memory_bm25_fa_norm(),
+        memory_deleted_at_index(),
+        memory_write_rpc_created_at_index(),
     ])
 }
 
@@ -262,5 +264,35 @@ fn memory_bm25_fa_norm() -> Migration {
         sql: "CREATE INDEX memory_bm25_english ON memory USING bm25 ((fa_norm(content))) \
               WITH (text_config = 'english')"
             .into(),
+    }
+}
+
+/// The tombstone sweep's index (yaadgaar #1432): `deleted_at < $1` reads it
+/// instead of the table. ONE statement, one plain btree.
+///
+/// - NOT a partial index (`WHERE deleted_at IS NOT NULL`). argocd's E4
+///   classifier admits `CREATE INDEX ... USING btree (column)` as class B and
+///   refuses `WHERE`, so a partial index would need a human gate. The plain
+///   index also holds a NULL entry per live row; a range scan on
+///   `deleted_at < $1` skips them.
+/// - Not `CONCURRENTLY`: `yadgar-store` runs each migration in a transaction.
+fn memory_deleted_at_index() -> Migration {
+    Migration {
+        version: 10,
+        name: "memory_deleted_at_index".into(),
+        sql: "CREATE INDEX memory_deleted_at ON memory USING btree (deleted_at)".into(),
+    }
+}
+
+/// The claim sweep's index (yaadgaar #1432): `rpc = $1 AND created_at < $2`
+/// reads it instead of the table. `rpc` leads, as the sweep pins it to one
+/// value. ONE statement, one plain btree (E4 class B).
+fn memory_write_rpc_created_at_index() -> Migration {
+    Migration {
+        version: 11,
+        name: "memory_write_rpc_created_at_index".into(),
+        sql:
+            "CREATE INDEX memory_write_rpc_created_at ON memory_write USING btree (rpc, created_at)"
+                .into(),
     }
 }
