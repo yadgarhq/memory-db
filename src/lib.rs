@@ -30,6 +30,7 @@ pub mod search;
 pub mod service;
 pub mod setting;
 pub mod sql;
+pub mod sweep;
 pub mod txn;
 pub mod write;
 

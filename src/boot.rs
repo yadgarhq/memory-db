@@ -424,6 +424,21 @@ pub enum BootError {
     #[error(transparent)]
     Capability(#[from] CapabilityError),
 
+    /// A retention window is a whole number and outside the bound the chart
+    /// schema sets (plan M21). Names the variable AND the chart key.
+    #[error(
+        "{key} is {value}, which is outside {min} to {max}. Set the chart value \
+         {chart_key} within that range. Why: {why}"
+    )]
+    OutOfRange {
+        key: &'static str,
+        chart_key: &'static str,
+        value: u32,
+        min: u32,
+        max: u32,
+        why: &'static str,
+    },
+
     /// A required knob is set, non-empty, and not a whole number
     /// (ADR-0569). [`BootError::MissingKnob`] already covers absent and
     /// empty; this is the shape neither of those two is — a value that is
@@ -442,6 +457,12 @@ pub enum BootError {
         source: std::num::ParseIntError,
     },
 }
+
+mod retention;
+pub use retention::{
+    Retention, CLAIM_DAYS_CHART_KEY, CLAIM_DAYS_KEY, CLAIM_DAYS_MAX, CLAIM_DAYS_MIN,
+    TOMBSTONE_DAYS_CHART_KEY, TOMBSTONE_DAYS_KEY, TOMBSTONE_DAYS_MAX, TOMBSTONE_DAYS_MIN,
+};
 
 mod lock;
 pub use lock::{migration_lock, MIGRATION_LOCK_TIMEOUT_CHART_KEY, MIGRATION_LOCK_TIMEOUT_KEY};

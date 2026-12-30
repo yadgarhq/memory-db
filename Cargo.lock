@@ -2722,6 +2722,7 @@ dependencies = [
  "prost",
  "prost-types",
  "rcgen",
+ "serde_json",
  "sqlx",
  "thiserror",
  "tokio",
@@ -2735,6 +2736,7 @@ dependencies = [
  "yadgar-dial",
  "yadgar-lifecycle",
  "yadgar-store",
+ "yadgar-sweep",
  "yadgar-telemetry",
 ]
 
@@ -2748,6 +2750,19 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "yadgar-sweep"
+version = "0.1.0"
+source = "git+https://github.com/yadgarhq/sweep.git?tag=v0.1.5#eb288f1230e9136bfd0187534f78462d452500a4"
+dependencies = [
+ "metrics",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "yadgar-store",
 ]
 
 [[package]]

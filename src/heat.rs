@@ -69,7 +69,7 @@ use crate::txn;
 use crate::write::{idem_failure, validate, CLAIMS};
 
 /// The `rpc` the claim records; a key used for another RPC is refused.
-const ADJUST_HEAT: &str = "AdjustHeat";
+pub const ADJUST_HEAT: &str = "AdjustHeat";
 
 /// The one NOT_FOUND text for every row `AdjustHeat` cannot reach.
 pub const NOT_FOUND_TEXT: &str = "no such memory in this scope, or a memory this caller may not \
