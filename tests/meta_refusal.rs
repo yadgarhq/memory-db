@@ -93,14 +93,4 @@ async fn an_assigned_meta_field_is_refused_naming_the_field() {
         "deleted_at",
     )
     .await;
-    // Meta.derived_from has no column (plan gap, #1143): refused as the plan says.
-    refused(
-        &world,
-        with(Meta {
-            derived_from: vec!["yadgar:memory:x".into()],
-            ..Default::default()
-        }),
-        "derived_from",
-    )
-    .await;
 }

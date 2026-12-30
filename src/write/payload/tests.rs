@@ -66,9 +66,47 @@ fn each_covered_field_changes_the_payload() {
             }),
             ..base()
         },
+        Memory {
+            meta: Some(Meta {
+                derived_from: vec!["yadgar:memory:a".into()],
+                ..Default::default()
+            }),
+            ..base()
+        },
+        Memory {
+            meta: Some(Meta {
+                derived_from: vec!["yadgar:memory:b".into()],
+                ..Default::default()
+            }),
+            ..base()
+        },
+        Memory {
+            meta: Some(Meta {
+                derived_from: vec!["yadgar:memory:a".into(), "yadgar:memory:b".into()],
+                ..Default::default()
+            }),
+            ..base()
+        },
+        Memory {
+            meta: Some(Meta {
+                derived_from: vec!["yadgar:memory:b".into(), "yadgar:memory:a".into()],
+                ..Default::default()
+            }),
+            ..base()
+        },
+        Memory {
+            meta: Some(Meta {
+                derived_from: vec!["yadgar:memory:ayadgar:memory:b".into()],
+                ..Default::default()
+            }),
+            ..base()
+        },
     ];
     for (i, v) in variants.iter().enumerate() {
         assert_ne!(create(v), b, "variant {i} must not share the base payload");
+        for (j, w) in variants.iter().enumerate().skip(i + 1) {
+            assert_ne!(create(v), create(w), "variants {i} and {j} must differ");
+        }
     }
 }
 

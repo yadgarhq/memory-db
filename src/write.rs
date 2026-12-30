@@ -112,7 +112,7 @@ impl MemoryDb {
                 created_at: Some(timestamp(created)),
                 updated_at: Some(timestamp(created)),
                 deleted_at: None,
-                derived_from: Vec::new(),
+                derived_from: insert.derived_from.clone(),
             }),
         };
         idem::pg::record(&mut tx, table, claim, &response.encode_to_vec())
@@ -139,9 +139,9 @@ async fn insert_row(
     sqlx::query_scalar(
         "INSERT INTO memory (id, version, project_id, owner_user_id, team_id, visibility,
                              created_by, updated_by, created_at, updated_at, content, tags,
-                             source_path, provenance_agent, heat, stability, is_anchor,
+                             derived_from, source_path, provenance_agent, heat, stability, is_anchor,
                              anchor_reason, valid_until)
-         VALUES ($1, 1, $2, $3, $4, $5, $3, $3, now(), now(), $6, $7, $8, $9, 1.0, 0.0, $10,
+         VALUES ($1, 1, $2, $3, $4, $5, $3, $3, now(), now(), $6, $7, $14, $8, $9, 1.0, 0.0, $10,
                  $11, TIMESTAMPTZ 'epoch' + $12::BIGINT * INTERVAL '1 second'
                                           + $13::BIGINT * INTERVAL '1 microsecond')
          RETURNING (EXTRACT(EPOCH FROM created_at) * 1000000)::BIGINT",
@@ -159,6 +159,7 @@ async fn insert_row(
     .bind(&memory.anchor_reason)
     .bind(until_s)
     .bind(until_us)
+    .bind(Json(&insert.derived_from))
     .fetch_one(&mut **tx)
     .await
     .map_err(engine)

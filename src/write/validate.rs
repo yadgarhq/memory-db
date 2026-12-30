@@ -26,6 +26,8 @@ const MAX_SECONDS: i64 = 253_402_300_799;
 pub struct Insert {
     pub visibility: Visibility,
     pub team_id: String,
+    /// `Meta.derived_from` as sent (D26), stored in order.
+    pub derived_from: Vec<String>,
     /// `valid_until` as (whole seconds, microseconds within the second).
     pub valid_until: Option<(i64, i64)>,
 }
@@ -64,11 +66,13 @@ pub fn create(scope: &Scope, memory: &Memory) -> Result<Insert, Status> {
     Ok(Insert {
         visibility,
         team_id: meta.team_id,
+        derived_from: meta.derived_from,
         valid_until: memory.valid_until.as_ref().map(valid_until).transpose()?,
     })
 }
 
-/// The `Meta` fields memory-db assigns. `id`, `version` and the two
+/// The `Meta` fields memory-db assigns. `derived_from` is NOT one: it is
+/// lineage the caller names and memory-db stores (D26, yaadgaar #1143). `id`, `version` and the two
 /// timestamps are IGNORED on input, as `CreateMemoryRequest.memory` says;
 /// every other assigned field is refused when non-empty (MQ6 (a)).
 fn assigned_by_memory_db(meta: &Meta) -> Result<(), Status> {
@@ -92,9 +96,6 @@ fn assigned_by_memory_db(meta: &Meta) -> Result<(), Status> {
     if meta.deleted_at.is_some() {
         return refused("deleted_at");
     }
-    if !meta.derived_from.is_empty() {
-        return refused("derived_from");
-    }
     Ok(())
 }
 
@@ -106,6 +107,9 @@ fn text(scope: &Scope, memory: &Memory, meta: &Meta) -> Result<(), Status> {
         no_nul("memory.tags", tag)?;
     }
     no_nul("memory.meta.team_id", &meta.team_id)?;
+    for urn in &meta.derived_from {
+        no_nul("memory.meta.derived_from", urn)?;
+    }
     bounded("memory.source_path", memory.source_path.as_deref(), 1024)?;
     bounded(
         "memory.provenance_agent",

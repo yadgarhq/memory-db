@@ -23,6 +23,7 @@ pub fn migrations() -> Result<MigrationSet, MigrationError> {
         memory_bm25_english(),
         memory_embedding_columns(),
         memory_embedding_hnsw(),
+        memory_derived_from(),
     ])
 }
 
@@ -165,5 +166,22 @@ fn memory_embedding_hnsw() -> Migration {
         sql: "CREATE INDEX memory_embedding_hnsw ON memory USING hnsw \
               (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64)"
             .into(),
+    }
+}
+
+/// `Meta.derived_from` (D26 lineage, yaadgaar #1143, ruled 2026-12-30): the
+/// URNs a memory was synthesised from, recorded unconditionally because
+/// lineage cannot be rebuilt after the fact. ONE statement, NOT NULL
+/// with a constant literal default, so the argocd E4 classifier admits it.
+///
+/// - `JSONB NOT NULL DEFAULT '[]'`, as `tags`: `common.proto` types the field
+///   `repeated string`, so the column holds a JSON array of strings in the
+///   order sent. Existing rows read as empty lineage.
+/// - No index: nothing queries by lineage.
+fn memory_derived_from() -> Migration {
+    Migration {
+        version: 6,
+        name: "memory_derived_from".into(),
+        sql: "ALTER TABLE memory ADD COLUMN derived_from JSONB NOT NULL DEFAULT '[]'".into(),
     }
 }

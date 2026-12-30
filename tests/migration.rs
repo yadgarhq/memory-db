@@ -82,9 +82,9 @@ async fn insert_claim(pool: &PgPool, user: &str, key: &str) -> Result<(), sqlx::
 }
 
 #[tokio::test]
-async fn an_empty_database_boots_to_migration_5_with_both_tables() {
+async fn an_empty_database_boots_to_migration_6_with_both_tables() {
     let w = World::fresh("memory_db_migration_boot").await;
-    assert_eq!(w.applied, 5, "migrations 1-5 apply, and no other");
+    assert_eq!(w.applied, 6, "migrations 1-6 apply, and no other");
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.tables \
          WHERE table_schema = current_schema() AND table_name IN ('memory', 'memory_write') \
@@ -106,6 +106,13 @@ async fn the_memory_columns_have_the_plans_types() {
     assert!(!content.nullable);
 
     assert_eq!(column(p, "memory", "tags").await.data_type, "jsonb");
+
+    // Meta.derived_from (D26 lineage, yaadgaar #1143): a JSON array of URNs,
+    // never NULL, empty by default.
+    let derived = column(p, "memory", "derived_from").await;
+    assert_eq!(derived.data_type, "jsonb");
+    assert!(!derived.nullable);
+    assert_eq!(derived.default.as_deref(), Some("'[]'::jsonb"));
 
     let heat = column(p, "memory", "heat").await;
     assert_eq!(heat.data_type, "double precision");
@@ -275,7 +282,7 @@ async fn a_second_migrate_applies_nothing() {
     )
     .await
     .expect("migrate again");
-    assert_eq!(again, 5);
+    assert_eq!(again, 6);
 }
 
 /// Migration 3 (M11): a `bm25` index on `content` in the text configuration
