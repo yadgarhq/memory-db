@@ -141,6 +141,13 @@ async fn the_vector_arm_returns_the_nearest_rows_under_the_checkpoint() {
     let hits = w.hits(request(&s, "quokka", 20, at(0.0))).await;
     assert_eq!(ids(&hits), [nearest.clone(), second.clone(), far.clone()]);
     assert!(!ids(&hits).contains(&old), "C1 is never a vector-arm hit");
+    // M31: the C1 row the vector arm dropped is reported (stale_vectors).
+    let answer =
+        w.db.search_memories(Request::new(request(&s, "quokka", 20, at(0.0))))
+            .await
+            .expect("search")
+            .into_inner();
+    assert!(answer.stale_vectors, "the dropped C1 row is reported");
 
     let hits = w.hits(request(&s, "zebra", 20, at(0.0))).await;
     assert!(
