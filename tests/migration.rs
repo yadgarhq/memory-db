@@ -82,9 +82,9 @@ async fn insert_claim(pool: &PgPool, user: &str, key: &str) -> Result<(), sqlx::
 }
 
 #[tokio::test]
-async fn an_empty_database_boots_to_migration_6_with_both_tables() {
+async fn an_empty_database_boots_to_migration_9_with_both_tables() {
     let w = World::fresh("memory_db_migration_boot").await;
-    assert_eq!(w.applied, 6, "migrations 1-6 apply, and no other");
+    assert_eq!(w.applied, 9, "migrations 1-9 apply, and no other");
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.tables \
          WHERE table_schema = current_schema() AND table_name IN ('memory', 'memory_write') \
@@ -282,13 +282,14 @@ async fn a_second_migrate_applies_nothing() {
     )
     .await
     .expect("migrate again");
-    assert_eq!(again, 6);
+    assert_eq!(again, 9);
 }
 
-/// Migration 3 (M11): a `bm25` index on `content` in the text configuration
-/// ADR-1825 names, `english`, and nothing else on that column.
+/// Migrations 3, 8 and 9 (M11, ADR-1895): one `bm25` index, under migration
+/// 3's name, over `fa_norm(content)` in the text configuration `english`.
+/// Migration 3's raw-content index is gone.
 #[tokio::test]
-async fn migration_3_builds_a_bm25_index_on_content_in_english() {
+async fn the_bm25_index_is_over_fa_norm_content_in_english() {
     let w = World::fresh("memory_db_migration_bm25").await;
     let rows: Vec<(String, String, Option<Vec<String>>, String)> = sqlx::query_as(
         "SELECT c.relname::text, am.amname::text, c.reloptions::text[], \
@@ -308,7 +309,7 @@ async fn migration_3_builds_a_bm25_index_on_content_in_english() {
         options.as_deref(),
         Some(&["text_config=english".to_string()][..])
     );
-    assert!(def.contains("(content)"), "{def}");
+    assert!(def.contains("USING bm25 (fa_norm(content))"), "{def}");
 }
 
 /// Migration 4 (M18): `embedding vector(384)` (ADR-1875's width),
