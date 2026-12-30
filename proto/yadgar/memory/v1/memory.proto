@@ -271,6 +271,20 @@ message MemoryHit {
 message SearchMemoriesResponse {
   // Best score first, ties by id ascending.
   repeated MemoryHit hits = 1;
+  // True when the request carried a non-empty query_embedding and at least
+  // one record in the read set has a non-null embedding_checkpoint_sha256
+  // other than query_embedding_checkpoint_sha256. The vector arm drops such
+  // records, so the hits may be incomplete. False when query_embedding is
+  // empty, even when query_embedding_checkpoint_sha256 is set: the lexical
+  // arm alone never sets it. False when every embedded record in the read set
+  // carries the query's checkpoint. A record with no vector at all (a null
+  // embedding_checkpoint_sha256) is not stale.
+  // The read set is every record the search could return before ranking and
+  // the limit: live, unexpired, in the caller's read reach, not named in
+  // exclude_ids, and holding the tag ids require_tags names. Hits are not the
+  // read set: a stale record ranked below limit counts, and so does one whose
+  // content does not match query_text.
+  bool stale_vectors = 2;
 }
 
 // One verb. Owner-only, soft (D26). No unshare, no remove-from-view. No verb

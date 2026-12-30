@@ -55,6 +55,14 @@
 //! pg_textsearch's score, as memory.proto defines each kind. With no vector
 //! arm the fused order is the BM25 order, so the answer is M11's.
 //!
+//! **`stale_vectors` IS ONE `EXISTS` OVER THE READ SET** (M31, ADR-1896).
+//! When `query_embedding` is non-empty, a third statement in the arms'
+//! transaction asks whether any row of the read set (the read predicate,
+//! `exclude_ids` and `require_tags`; no BM25 match, no limit) carries a
+//! non-null checkpoint other than the query's. The transaction is REPEATABLE
+//! READ, so the probe reads the arms' snapshot. With no query vector nothing
+//! probes and the flag is false. The hits are unchanged.
+//!
 //! A read: nothing is written, heat included (no bump on read).
 //!
 //! [`Readable::push`]: crate::sql::Readable::push
@@ -62,7 +70,7 @@
 use std::collections::HashMap;
 
 use sqlx::postgres::PgRow;
-use sqlx::{PgPool, Postgres, Row as _, Transaction};
+use sqlx::Row as _;
 use tonic::Status;
 use yadgar_dial::Deadline;
 
@@ -75,6 +83,11 @@ use crate::sql::{
     engine, fetch_all, internal, no_nul, retrying, scope_of, Builder, Failure, Reach, Readable,
 };
 use crate::txn;
+
+mod snapshot;
+
+pub use snapshot::{hnsw_settings_probe, snapshot_probe, stale_probe_explain};
+use snapshot::{stale, vector_transaction};
 
 /// Migration 9's index (migration 3's name): `to_bm25query` names the index
 /// it scores against.
@@ -96,10 +109,6 @@ const SNIPPET_BYTES: usize = 1024; // ADR-0569-EXCEPTION(CB): contract bound in 
 /// `1 / (RRF_K + r)`. 60 is the value of the method's paper (Cormack, Clarke
 /// and Buettcher, 2009), and the one the old engine fused with.
 pub const RRF_K: i32 = 60; // ADR-0569-EXCEPTION(CC): ruled by MO7 (a) (reciprocal rank fusion), not a tunable.
-/// `hnsw.ef_search` on every vector read.
-const HNSW_EF_SEARCH: i32 = 200; // ADR-0569-EXCEPTION(CC): ruled by ADR-1832, not a tunable.
-/// `hnsw.iterative_scan` on every vector read.
-const HNSW_ITERATIVE_SCAN: &str = "relaxed_order"; // ADR-0569-EXCEPTION(CC): ruled by ADR-1832, not a tunable.
 
 impl MemoryDb {
     pub(crate) async fn search(
@@ -117,106 +126,68 @@ impl MemoryDb {
         let readable = reach.readable()?;
 
         let bm25_arm = || lexical(&readable, &req, limit);
-        let hits = match vector {
-            None => {
-                let found = fetch_all(&self.pool, deadline, bm25_arm).await?;
-                fuse(&found, &[], limit)?
-            }
-            Some(vector) => {
-                let vector_arm = || nearest(&readable, &req, &vector, limit);
-                let (found, near) = retrying(deadline, || {
-                    self.both_arms(&bm25_arm, &vector_arm, deadline)
-                })
-                .await?;
-                fuse(&found, &near, limit)?
-            }
-        };
-        Ok(SearchMemoriesResponse { hits })
+        // M31: with no query vector the flag is false and nothing probes.
+        if req.query_embedding.is_empty() {
+            let found = fetch_all(&self.pool, deadline, bm25_arm).await?;
+            return Ok(SearchMemoriesResponse {
+                hits: fuse(&found, &[], limit)?,
+                stale_vectors: false,
+            });
+        }
+        let stale_probe = || stale(&readable, &req);
+        let (readable, req) = (&readable, &req);
+        let vector_arm = vector
+            .as_ref()
+            .map(|vector| move || nearest(readable, req, vector, limit));
+        let nearest_arm: Option<&(dyn Fn() -> Builder + Sync)> = vector_arm
+            .as_ref()
+            .map(|arm| arm as &(dyn Fn() -> Builder + Sync));
+        let (found, near, stale_vectors) = retrying(deadline, || {
+            self.in_snapshot(&bm25_arm, nearest_arm, &stale_probe, deadline)
+        })
+        .await?;
+        Ok(SearchMemoriesResponse {
+            hits: fuse(&found, &near, limit)?,
+            stale_vectors,
+        })
     }
 
-    /// Both arms in one transaction, the vector arm's settings set LOCAL to
-    /// it.
-    async fn both_arms(
+    /// The arms and the stale probe in one transaction, so in one snapshot
+    /// ([`vector_transaction`]). The vector arm runs only when the query
+    /// vector has the column's width; the probe runs whenever a vector was
+    /// sent (memory.proto, `stale_vectors`).
+    async fn in_snapshot(
         &self,
         lexical: &impl Fn() -> Builder,
-        nearest: &impl Fn() -> Builder,
+        nearest: Option<&(dyn Fn() -> Builder + Sync)>,
+        stale: &impl Fn() -> Builder,
         deadline: Deadline,
-    ) -> Result<(Vec<PgRow>, Vec<PgRow>), Failure> {
+    ) -> Result<(Vec<PgRow>, Vec<PgRow>, bool), Failure> {
         let mut held = txn::acquire(&self.pool, deadline).await?;
         let mut tx = vector_transaction(&mut held, deadline).await?;
-        let near = nearest()
-            .build()
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(engine)?;
+        let near = match nearest {
+            Some(nearest) => nearest()
+                .build()
+                .fetch_all(&mut *tx)
+                .await
+                .map_err(engine)?,
+            None => Vec::new(),
+        };
         let found = lexical()
             .build()
             .fetch_all(&mut *tx)
             .await
             .map_err(engine)?;
-        tx.commit().await.map_err(engine)?;
-        Ok((found, near))
-    }
-}
-
-/// A transaction on `held` with ADR-1832's HNSW settings, set with `SET
-/// LOCAL` so they end with it.
-///
-/// `begin_write` for the `BEGIN` it guards and the `lock_timeout` it sets: a
-/// read takes no row lock, but the timeout still bounds a wait behind a
-/// migration's table lock.
-async fn vector_transaction(
-    held: &mut txn::Held,
-    deadline: Deadline,
-) -> Result<Transaction<'_, Postgres>, Failure> {
-    let mut tx = held.begin_write(deadline).await?;
-    // `SET` takes no bind parameter; both values are constants above.
-    let set = format!(
-        "SET LOCAL hnsw.iterative_scan = {HNSW_ITERATIVE_SCAN}; \
-         SET LOCAL hnsw.ef_search = {HNSW_EF_SEARCH}"
-    );
-    sqlx::raw_sql(sqlx::AssertSqlSafe(set))
-        .execute(&mut *tx)
-        .await
-        .map_err(engine)?;
-    Ok(tx)
-}
-
-/// `hnsw.iterative_scan` and `hnsw.ef_search` inside the vector arm's
-/// transaction, then on the same connection after it commits.
-///
-/// For `tests/search_vector.rs`: it opens the transaction the vector arm
-/// opens, so a missing `BEGIN` (where `SET LOCAL` does nothing) or a
-/// session-wide `SET` shows in the answer.
-#[allow(clippy::type_complexity)]
-pub async fn hnsw_settings_probe(
-    pool: &PgPool,
-) -> Result<
-    (
-        (Option<String>, Option<String>),
-        (Option<String>, Option<String>),
-    ),
-    Status,
-> {
-    const READ: &str = "SELECT current_setting('hnsw.iterative_scan', true), \
-                        current_setting('hnsw.ef_search', true)";
-    let mut held = txn::acquire(pool, Deadline::none()).await?;
-    let inside = {
-        let mut tx = vector_transaction(&mut held, Deadline::none())
-            .await
-            .map_err(|_| Status::internal("probe"))?;
-        let inside: (Option<String>, Option<String>) = sqlx::query_as(READ)
+        let stale: bool = stale()
+            .build()
             .fetch_one(&mut *tx)
             .await
-            .map_err(internal)?;
-        tx.commit().await.map_err(internal)?;
-        inside
-    };
-    let after: (Option<String>, Option<String>) = sqlx::query_as(READ)
-        .fetch_one(held.conn())
-        .await
-        .map_err(internal)?;
-    Ok((inside, after))
+            .map_err(engine)?
+            .try_get(0)
+            .map_err(engine)?;
+        tx.commit().await.map_err(engine)?;
+        Ok((found, near, stale))
+    }
 }
 
 /// The BM25 arm's statement.
