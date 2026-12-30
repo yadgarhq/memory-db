@@ -10,7 +10,8 @@
 //! verb enforces reach from the request's `Scope` in its statement. A verb
 //! whose `Scope` is telemetry only (MO16) has no reach of its own, so it is
 //! admitted from [`MEMORY_CALLER`] alone: `ListHeatTargets` (M26),
-//! `ListEmbeddingWork` and `SetEmbedding` (M18).
+//! `ListEmbeddingWork` and `SetEmbedding` (M18), `ListGraphOutbox` and
+//! `AckGraphOutbox` (M29).
 //!
 //! **NO NAME IS A REFUSAL.** `caller_common_name` answers `None` for a
 //! cleartext listener, a listener running `clientAuth: "off"` or `optional`

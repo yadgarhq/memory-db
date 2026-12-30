@@ -82,18 +82,19 @@ async fn insert_claim(pool: &PgPool, user: &str, key: &str) -> Result<(), sqlx::
 }
 
 #[tokio::test]
-async fn an_empty_database_boots_to_migration_11_with_both_tables() {
+async fn an_empty_database_boots_to_migration_12_with_the_three_tables() {
     let w = World::fresh("memory_db_migration_boot").await;
-    assert_eq!(w.applied, 11, "migrations 1-11 apply, and no other");
+    assert_eq!(w.applied, 12, "migrations 1-12 apply, and no other");
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.tables \
-         WHERE table_schema = current_schema() AND table_name IN ('memory', 'memory_write') \
+         WHERE table_schema = current_schema() \
+         AND table_name IN ('memory', 'memory_graph_outbox', 'memory_write') \
          ORDER BY table_name",
     )
     .fetch_all(&w.pool)
     .await
     .expect("tables");
-    assert_eq!(tables, ["memory", "memory_write"]);
+    assert_eq!(tables, ["memory", "memory_graph_outbox", "memory_write"]);
 }
 
 #[tokio::test]
@@ -282,7 +283,7 @@ async fn a_second_migrate_applies_nothing() {
     )
     .await
     .expect("migrate again");
-    assert_eq!(again, 11);
+    assert_eq!(again, 12);
 }
 
 /// Migrations 3, 8 and 9 (M11, ADR-1895): one `bm25` index, under migration
@@ -435,4 +436,121 @@ fn no_migration_creates_an_extension() {
             m.version
         );
     }
+}
+
+/// Migration 12 (M29, MO8 (c), yaadgaar #1127): `memory_graph_outbox` as
+/// Schema 6 drafts it.
+#[tokio::test]
+async fn migration_12_creates_the_graph_outbox_as_drafted() {
+    let w = World::fresh("memory_db_migration_outbox").await;
+    let p = &w.pool;
+    let id = column(p, "memory_graph_outbox", "memory_id").await;
+    assert_eq!(
+        (id.data_type.as_str(), id.nullable, id.max_length),
+        ("character varying", false, Some(96))
+    );
+    for (name, data_type, nullable) in [
+        ("version", "bigint", false),
+        ("kind", "smallint", false),
+        ("meta", "bytea", false),
+        ("content", "text", true),
+        ("tags", "jsonb", true),
+        ("created_at", "timestamp with time zone", false),
+    ] {
+        let c = column(p, "memory_graph_outbox", name).await;
+        assert_eq!(
+            (c.data_type.as_str(), c.nullable),
+            (data_type, nullable),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        column(p, "memory_graph_outbox", "created_at")
+            .await
+            .default
+            .as_deref(),
+        Some("now()")
+    );
+
+    // No collation is named on memory_id: E4 refuses `COLLATE "C"`.
+    let collation: Option<String> = sqlx::query_scalar(
+        "SELECT collation_name::text FROM information_schema.columns \
+         WHERE table_schema = current_schema() AND table_name = 'memory_graph_outbox' \
+         AND column_name = 'memory_id'",
+    )
+    .fetch_one(p)
+    .await
+    .expect("collation");
+    assert_eq!(collation, None);
+
+    // The primary key (memory_id, version) and the two CHECKs; no foreign key.
+    let constraints: Vec<(String, String)> = sqlx::query_as(
+        "SELECT contype::text, pg_get_constraintdef(oid) FROM pg_constraint \
+         WHERE conrelid = 'memory_graph_outbox'::regclass ORDER BY contype, 2",
+    )
+    .fetch_all(p)
+    .await
+    .expect("constraints");
+    assert_eq!(
+        constraints,
+        [
+            (
+                "c".to_string(),
+                "CHECK ((kind = ANY (ARRAY[1, 2])))".to_string()
+            ),
+            ("c".to_string(), "CHECK ((version >= 1))".to_string()),
+            (
+                "p".to_string(),
+                "PRIMARY KEY (memory_id, version)".to_string()
+            ),
+        ]
+    );
+
+    // No index beyond the primary key.
+    let indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT indexname::text FROM pg_indexes \
+         WHERE schemaname = current_schema() AND tablename = 'memory_graph_outbox'",
+    )
+    .fetch_all(p)
+    .await
+    .expect("indexes");
+    assert_eq!(indexes, ["memory_graph_outbox_pkey"]);
+}
+
+#[tokio::test]
+async fn the_outbox_refuses_version_0_an_unknown_kind_and_a_repeated_key() {
+    let w = World::fresh("memory_db_migration_outbox_checks").await;
+    let insert = |version: i64, kind: i16| {
+        sqlx::query(
+            "INSERT INTO memory_graph_outbox (memory_id, version, kind, meta) \
+             VALUES ('m', $1, $2, ''::bytea)",
+        )
+        .bind(version)
+        .bind(kind)
+        .execute(&w.pool)
+    };
+    assert_eq!(code(&insert(0, 1).await.unwrap_err()), CHECK_FAILED);
+    assert_eq!(code(&insert(1, 0).await.unwrap_err()), CHECK_FAILED);
+    assert_eq!(code(&insert(1, 3).await.unwrap_err()), CHECK_FAILED);
+    insert(1, 1).await.expect("INDEX at 1");
+    insert(2, 2).await.expect("FORGET at 2");
+    assert_eq!(code(&insert(1, 2).await.unwrap_err()), DUPLICATE);
+}
+
+/// E4's class A refuses double-quoted text and the grammar has no room for a
+/// collation clause on this table: migration 12 carries neither.
+#[test]
+fn migration_12_holds_no_double_quote_and_no_collation() {
+    let set = yadgar_memory_db::schema::migrations().expect("set");
+    let m = set.pending_after(11).next().expect("migration 12 exists");
+    assert_eq!(m.version, 12);
+    assert_eq!(m.name, "memory_graph_outbox");
+    assert!(!m.sql.contains('"'), "{}", m.sql);
+    assert!(!m.sql.to_ascii_uppercase().contains("COLLATE"), "{}", m.sql);
+    assert!(
+        !m.sql.to_ascii_uppercase().contains("REFERENCES"),
+        "{}",
+        m.sql
+    );
+    assert!(!m.sql.contains('$') && !m.sql.contains("--"), "{}", m.sql);
 }
