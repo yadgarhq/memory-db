@@ -89,8 +89,8 @@ impl World {
     /// A fresh database named `name`, migrated to head through the same
     /// `migrate::pg::apply` call `main` makes.
     ///
-    /// The PROJECT arm is ON, as a chart stating both `projectValidation`
-    /// knobs `enforcing` turns it on; a test of the arm OFF says so with
+    /// The PROJECT arm is ON, as a chart stating `projectValidation.orgGrants`
+    /// `enforcing` turns it on; a test of the arm OFF says so with
     /// [`World::with_arm`].
     pub async fn fresh(name: &str) -> Self {
         Self::build(name, FIXTURE_POOL_SIZE, ProjectArm::On, None).await
@@ -382,11 +382,7 @@ pub fn boot_cleartext_env(db_name: &str, password_file: &Path) -> Vec<(String, S
         // listener still refuses to boot without a stated client-auth mode,
         // and `off` is the only mode a cleartext listener accepts.
         ("LISTEN_TLS_CLIENT_AUTH".to_string(), "off".to_string()),
-        // The PROJECT read arm's two knobs (MO17 (a)); no default in the binary.
-        (
-            "PROJECT_VALIDATION_MODE".to_string(),
-            "counting".to_string(),
-        ),
+        // The PROJECT read arm's knob (MO17 (a)); no default in the binary.
         (
             "PROJECT_VALIDATION_ORG_GRANTS".to_string(),
             "counting".to_string(),

@@ -75,6 +75,10 @@ EXTRA_PATHS = {
     # moved to REQUIRED_NO_DEFAULT below in B-U5.
     ("tls", "clientCaSecret"),
     ("tls", "clientCaSecretKey"),
+    # ADR-1894 (yaadgaar #1170): deprecated and ignored. Accepted so a parent
+    # that has not yet stopped setting it renders (ADR-1851 step 1); nothing
+    # renders it and the binary does not read it. `values.yaml` ships none.
+    ("projectValidation", "mode"),
 }
 
 # THE EXACT SET OF SCHEMA LEAVES THIS CHART REQUIRES AND SHIPS NO DEFAULT FOR
@@ -92,9 +96,8 @@ REQUIRED_NO_DEFAULT = {
     # LISTEN_TLS_CLIENT_AUTH, so the chart has no default for the value that
     # renders it either.
     ("tls", "clientAuth"),
-    # memory M3 (MO17 (a)): the binary reads PROJECT_VALIDATION_MODE and
-    # PROJECT_VALIDATION_ORG_GRANTS with no default.
-    ("projectValidation", "mode"),
+    # memory M3 (MO17 (a)): the binary reads PROJECT_VALIDATION_ORG_GRANTS with
+    # no default. `mode` is deprecated and ignored (ADR-1894).
     ("projectValidation", "orgGrants"),
 }
 
@@ -414,8 +417,7 @@ def test_tls_client_auth_absent_is_refused_by_the_schema(tmp_path: Path) -> None
     # `projectValidation` is stated so the root's own `required` (memory M3)
     # is not the first refusal helm prints.
     values = overlay(
-        'tls:\n  enabled: true\nprojectValidation:\n  mode: "counting"\n'
-        '  orgGrants: "counting"\n',
+        'tls:\n  enabled: true\nprojectValidation:\n  orgGrants: "counting"\n',
         tmp_path,
     )
     assert_schema_refuses_client_auth(
@@ -441,7 +443,7 @@ def lint(chart: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
-PROJECT_VALIDATION_STATED = 'projectValidation:\n  mode: "counting"\n  orgGrants: "counting"\n'
+PROJECT_VALIDATION_STATED = 'projectValidation:\n  orgGrants: "counting"\n'
 
 
 def chart_with_project_validation(tmp_path: Path) -> Path:
@@ -886,7 +888,7 @@ BLOCKS_ON_PURPOSE: dict[str, dict[str, Any]] = {
             "clientAuth",
         ],
     },
-    "projectValidation": {"type": "object", "required": ["mode", "orgGrants"]},
+    "projectValidation": {"type": "object", "required": ["orgGrants"]},
     "server": {"type": "object", "required": ["limits"]},
     "server.limits": {
         "type": "object",
