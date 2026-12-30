@@ -19,7 +19,7 @@ use yadgar_store::pool::pg::PgPoolConfig;
 
 use yadgar_memory_db::boot::engine;
 use yadgar_memory_db::project_arm::ProjectArm;
-use yadgar_memory_db::{boot, rotate, schema, service::MemoryDb};
+use yadgar_memory_db::{boot, rotate, schema, service::MemoryDb, sweep};
 
 /// A knob this process reads from ONE source, refusing rather than inventing.
 ///
@@ -102,6 +102,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         tls_inputs,
         schedule,
         project_arm,
+        retention,
     } = configure()?;
 
     // 1. PROBE and 2. MIGRATE, in that order and neither optional. The whole of
@@ -110,6 +111,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     // 3. SERVE. Only now.
     install_metrics()?;
+    sweep::start(&pool, &retention)?; // M21, after the exporter; no window, no sweep
 
     // AFTER THE EXPORTER, NEVER BEFORE IT: a value recorded while there is no
     // recorder is a value nobody ever sees. This is the half of the rotation work
@@ -270,6 +272,7 @@ struct Configured {
     tls_inputs: rotate::Inputs,
     schedule: rotate::Schedule,
     project_arm: ProjectArm,
+    retention: boot::Retention,
 }
 
 /// Read the environment and the mounted files, refusing rather than guessing.
@@ -377,6 +380,7 @@ fn configure() -> Result<Configured, Box<dyn std::error::Error>> {
     let schedule = rotation_config.schedule().map_err(|e| e.to_string())?;
     // The PROJECT read arm (ADR-1672, MO17 (a)): two knobs, no default.
     let project_arm = ProjectArm::from_env(|key| std::env::var(key).ok())?;
+    let retention = boot::Retention::from_env(|key| std::env::var(key).ok())?;
 
     Ok(Configured {
         config,
@@ -387,6 +391,7 @@ fn configure() -> Result<Configured, Box<dyn std::error::Error>> {
         tls_inputs,
         schedule,
         project_arm,
+        retention,
     })
 }
 

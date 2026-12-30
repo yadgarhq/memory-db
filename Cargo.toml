@@ -104,6 +104,17 @@ sqlx = { version = "0.9", default-features = false, features = [
 # vector and the query vector against the `vector(384)` column. Its sqlx range
 # (>= 0.8, < 0.10) resolves to the one sqlx above, so the tree keeps one sqlx.
 pgvector = { version = "0.4", features = ["sqlx"] }
+# THE RETENTION SWEEPS' LOOP (plan M21, ADR-1721 BGQ8): the shared crate runs the
+# pass on boot and every interval, the READ COMMITTED batch, the 40P01/55P03
+# policy, the metrics and the shutdown. `src/sweep.rs` supplies only the two
+# statements and the specs. The `postgres` feature is its PostgreSQL arm (stage
+# BCP): off by default, so a MariaDB consumer compiles none of it. It depends on
+# the same `yadgar-store` tag as this crate and on `metrics` 0.25, the facade
+# `yadgar-telemetry` v0.3.x installs the recorder on. The crate's own
+# `Cargo.toml` says 0.1.0 at every tag; the tag is what pins it.
+yadgar-sweep = { git = "https://github.com/yadgarhq/sweep.git", tag = "v0.1.5", features = [
+  "postgres",
+] }
 # NO `signal` FEATURE. It was here for `boot::shutdown`'s own `signal::unix`
 # calls, and those are `yadgar-lifecycle`'s now — that crate declares the feature
 # it needs. Cargo features are additive, so the built tree is unchanged; what is
@@ -140,6 +151,9 @@ tonic = { version = "0.14", default-features = false, features = ["channel"] }
 # watching. Same crate and same features yadgar-dial uses for the client half of
 # this seam.
 rcgen = { version = "0.14", default-features = false, features = ["pem", "ring"] }
+# `tests/chart_retention.rs` reads `chart/values.schema.json`. Already in the
+# lock file through `tracing-subscriber`'s `json` feature.
+serde_json = "1"
 
 [lints.rust]
 unsafe_code = "forbid"

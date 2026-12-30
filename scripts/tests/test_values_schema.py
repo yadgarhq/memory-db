@@ -79,6 +79,11 @@ EXTRA_PATHS = {
     # that has not yet stopped setting it renders (ADR-1851 step 1); nothing
     # renders it and the binary does not read it. `values.yaml` ships none.
     ("projectValidation", "mode"),
+    # Plan M21, ADR-1851 step 1: the two sweep windows, declared OPTIONAL so a
+    # parent chart can set them. `values.yaml` ships neither; step 3 moves both
+    # to REQUIRED_NO_DEFAULT.
+    ("retention", "claimDays"),
+    ("retention", "tombstoneDays"),
 }
 
 # THE EXACT SET OF SCHEMA LEAVES THIS CHART REQUIRES AND SHIPS NO DEFAULT FOR
@@ -859,6 +864,9 @@ TYPED_ON_PURPOSE: dict[str, dict[str, Any]] = {
     "database.maxLifetimeSeconds": {"type": "integer", "minimum": 1, "maximum": 31536000},
     "database.migrationLockTimeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 590},
     "tls.enabled": {"type": "boolean"},
+    # Plan M21, ADR-1851 step 1: optional, no default; step 3 makes both required.
+    "retention.claimDays": {"type": "integer", "minimum": 2, "maximum": 3650},
+    "retention.tombstoneDays": {"type": "integer", "minimum": 1, "maximum": 3650},
     "server.limits.maxConcurrentStreams": {"type": "integer", "minimum": 1, "maximum": 10000},
     "server.limits.keepaliveIntervalSeconds": {"type": "integer", "minimum": 1, "maximum": 3600},
     "server.limits.keepaliveTimeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 600},
@@ -889,6 +897,8 @@ BLOCKS_ON_PURPOSE: dict[str, dict[str, Any]] = {
         ],
     },
     "projectValidation": {"type": "object", "required": ["orgGrants"]},
+    # Plan M21, ADR-1851 step 1: closed, optional keys, nothing required yet.
+    "retention": {"type": "object"},
     "server": {"type": "object", "required": ["limits"]},
     "server.limits": {
         "type": "object",
