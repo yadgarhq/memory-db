@@ -377,7 +377,7 @@ fn configure() -> Result<Configured, Box<dyn std::error::Error>> {
     //
     // PARSED AT BOOT rather than at the first poll, so a mistyped interval fails
     // the boot instead of becoming a hot loop nobody would see.
-    let schedule = rotation_config.schedule().map_err(|e| e.to_string())?;
+    let schedule = rotate::schedule_of(&rotation_config)?;
     // The PROJECT read arm (ADR-1672, MO17 (a)): two knobs, no default.
     let project_arm = ProjectArm::from_env(|key| std::env::var(key).ok())?;
     let retention = boot::Retention::from_env(|key| std::env::var(key).ok())?;
