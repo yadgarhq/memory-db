@@ -21,7 +21,7 @@ use sqlx::pool::PoolConnection;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
 use yadgar_dial::Deadline;
-use yadgar_store::pool::pg::set_local_lock_timeout;
+use yadgar_store::pool::pg::{relock, set_local_lock_timeout, RelockError};
 
 use crate::sql::internal;
 
@@ -128,19 +128,24 @@ impl Held {
     ///
     /// With no more than the margin left, it answers `DEADLINE_EXCEEDED` and
     /// sends nothing, as [`acquire`] does: the caller is about to give up.
+    /// The re-arm is `yadgar_store::pool::pg::relock` (v0.9.8, yaadgaar 1525),
+    /// the one `idem::pg::claim_within` uses before a replay's second wait.
     pub async fn relock(
         tx: &mut Transaction<'_, Postgres>,
         deadline: Deadline,
         ceiling: Duration,
     ) -> Result<(), Status> {
-        let bound = deadline.bound(ceiling);
-        if bound.is_zero() {
-            return Err(Status::deadline_exceeded(
+        match relock(tx, deadline.bound(ceiling)).await {
+            Ok(_) => Ok(()),
+            Err(RelockError::Spent) => Err(Status::deadline_exceeded(
                 "the caller's deadline passed before the next lock wait",
-            ));
+            )),
+            Err(RelockError::Database(e)) => Err(internal(e)),
+            Err(other) => {
+                tracing::error!(error = %other, "memory-db could not re-arm lock_timeout");
+                Err(Status::internal("storage error"))
+            }
         }
-        set_local_lock_timeout(tx, bound).await.map_err(internal)?;
-        Ok(())
     }
 
     /// The connection, for a statement outside any transaction.

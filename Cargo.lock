@@ -2741,7 +2741,7 @@ dependencies = [
  "uuid",
  "yadgar-dial",
  "yadgar-lifecycle",
- "yadgar-store 0.1.0 (git+https://github.com/yadgarhq/store.git?tag=v0.9.6)",
+ "yadgar-store 0.1.0 (git+https://github.com/yadgarhq/store.git?tag=v0.9.8)",
  "yadgar-sweep",
  "yadgar-telemetry",
 ]
@@ -2761,7 +2761,7 @@ dependencies = [
 [[package]]
 name = "yadgar-store"
 version = "0.1.0"
-source = "git+https://github.com/yadgarhq/store.git?tag=v0.9.6#2d38cb7e0c03734875901dc4668cf39f191c313c"
+source = "git+https://github.com/yadgarhq/store.git?tag=v0.9.8#d98b8f17d5c2f07de6c9a5882cfb3d1563ae8186"
 dependencies = [
  "sha2",
  "sqlx",

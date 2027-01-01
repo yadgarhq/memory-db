@@ -11,6 +11,15 @@
 //! the timeout armed once, the second wait runs on the FIRST wait's budget and
 //! the write answers after the caller has gone.
 //!
+//! A KEYED REPLAY CAN ALSO WAIT TWICE INSIDE THE CLAIM (yaadgaar #1525,
+//! store v0.9.8): the claim's INSERT waits on another session's uncommitted
+//! insert of the key, and once that commits, the replay's `SELECT ... FOR
+//! UPDATE` waits on whoever holds the stored row. `idem::pg::claim_within`
+//! re-arms `lock_timeout` between the two, so the second wait also ends just
+//! inside the deadline. The `*_replay_*` tests below run that timeline for
+//! each call site: CreateMemory, UpdateMemory (DeleteMemory shares its
+//! `Cas::claim`) and AdjustHeat.
+//!
 //! The service is called directly, so tonic's own deadline enforcement is not
 //! in play: the outer `tokio::time::timeout` stands in for it.
 
@@ -103,6 +112,58 @@ fn hold_row(name: &'static str, id: String, start: Instant) -> tokio::task::Join
             .await
             .expect("release the row");
     })
+}
+
+/// Another session holding an uncommitted insert of S1's claim row for `key`
+/// (recorded by `rpc`) until `CLAIM_RELEASED` after `start`, then COMMITTING
+/// it and at once taking the committed row `FOR UPDATE` in a new transaction,
+/// held until `ROW_RELEASED`. The write's claim INSERT waits on the first
+/// transaction; its replay's `FOR UPDATE` then waits on the second.
+///
+/// `COMMIT`, `BEGIN` and the locking read go in ONE simple-query message, so
+/// the server takes the row lock straight after the commit, before the write's
+/// client has read its INSERT's answer and sent the re-arm and the replay. The
+/// new transaction stays open after the message. The lock is lock-only (no
+/// update), so the write's INSERT does not wait on it: the two waits stay two.
+async fn insert_then_hold_claim(
+    name: &'static str,
+    key: &'static str,
+    rpc: &'static str,
+    start: Instant,
+) -> tokio::task::JoinHandle<()> {
+    let (ready_tx, ready) = tokio::sync::oneshot::channel();
+    let handle = tokio::spawn(async move {
+        let mut holder = session(name).await;
+        sqlx::query(
+            "INSERT INTO memory_write (project_id, user_id, idem_key, rpc, response) \
+             VALUES ($1, $2, $3, $4, ''::bytea)",
+        )
+        .bind(P_A)
+        .bind(U1)
+        .bind(key)
+        .bind(rpc)
+        .execute(&mut holder)
+        .await
+        .expect("hold an uncommitted claim insert");
+        ready_tx.send(()).expect("ready");
+        tokio::time::sleep_until((start + CLAIM_RELEASED).into()).await;
+        // AUDIT: every value is a constant of this test, with no quote in it.
+        let commit_and_lock = format!(
+            "COMMIT; BEGIN; SELECT 1 FROM memory_write \
+             WHERE project_id = '{P_A}' AND user_id = '{U1}' AND idem_key = '{key}' FOR UPDATE"
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(commit_and_lock))
+            .execute(&mut holder)
+            .await
+            .expect("commit the claim and take its row");
+        tokio::time::sleep_until((start + ROW_RELEASED).into()).await;
+        sqlx::raw_sql("ROLLBACK")
+            .execute(&mut holder)
+            .await
+            .expect("release the claim row");
+    });
+    ready.await.expect("claim insert held");
+    handle
 }
 
 /// Run `call` against the two holders and assert it answered by the caller's
@@ -212,4 +273,79 @@ async fn adjust_heat_waiting_on_two_locks_answers_by_the_deadline() {
     .await;
     claim.await.expect("claim holder");
     row.await.expect("row holder");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn create_memory_replay_waiting_on_two_locks_answers_by_the_deadline() {
+    const NAME: &str = "memory_db_relock_claim_create";
+    let world = World::fresh(NAME).await;
+    let start = Instant::now();
+    let holder = insert_then_hold_claim(NAME, "c-claim", "CreateMemory", start).await;
+    answers_by_the_deadline(
+        "CreateMemory",
+        start,
+        world.db.create_memory(timed(CreateMemoryRequest {
+            idempotency: Some(Idempotency {
+                key: "c-claim".into(),
+            }),
+            scope: Some(s1()),
+            memory: Some(c1()),
+        })),
+    )
+    .await;
+    holder.await.expect("claim holder");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn update_memory_replay_waiting_on_two_locks_answers_by_the_deadline() {
+    const NAME: &str = "memory_db_relock_claim_update";
+    let world = World::fresh(NAME).await;
+    let id = world.created(&s1(), c1()).await;
+    let start = Instant::now();
+    let holder = insert_then_hold_claim(NAME, "u-claim", "UpdateMemory", start).await;
+    answers_by_the_deadline(
+        "UpdateMemory",
+        start,
+        world.db.update_memory(timed(UpdateMemoryRequest {
+            idempotency: Some(Idempotency {
+                key: "u-claim".into(),
+            }),
+            scope: Some(s1()),
+            id,
+            expect_version: 1,
+            memory: Some(Memory {
+                content: "changed".into(),
+                ..Default::default()
+            }),
+            update_mask: Some(prost_types::FieldMask {
+                paths: vec!["content".into()],
+            }),
+        })),
+    )
+    .await;
+    holder.await.expect("claim holder");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adjust_heat_replay_waiting_on_two_locks_answers_by_the_deadline() {
+    const NAME: &str = "memory_db_relock_claim_adjust";
+    let world = World::fresh(NAME).await;
+    let id = world.created(&s1(), c1()).await;
+    let start = Instant::now();
+    let holder = insert_then_hold_claim(NAME, "a-claim", "AdjustHeat", start).await;
+    answers_by_the_deadline(
+        "AdjustHeat",
+        start,
+        world.db.adjust_heat(timed(AdjustHeatRequest {
+            idempotency: Some(Idempotency {
+                key: "a-claim".into(),
+            }),
+            scope: Some(s1()),
+            id,
+            decay: 1.0,
+            delta: 1.0,
+        })),
+    )
+    .await;
+    holder.await.expect("claim holder");
 }

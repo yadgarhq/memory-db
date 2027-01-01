@@ -66,7 +66,7 @@ use crate::pb::yadgar::memory::v1::{AdjustHeatRequest, AdjustHeatResponse};
 use crate::service::MemoryDb;
 use crate::sql::{engine, no_nul, retrying, scope_of, Builder, Failure, LIVE};
 use crate::txn;
-use crate::write::{idem_failure, validate, CLAIMS};
+use crate::write::{claim_failure, idem_failure, validate, CLAIMS};
 
 /// The `rpc` the claim records; a key used for another RPC is refused.
 pub const ADJUST_HEAT: &str = "AdjustHeat";
@@ -195,9 +195,12 @@ impl MemoryDb {
         let mut tx = held.begin_write(deadline).await?;
         // THE CLAIM COMES FIRST, so a replay answers the stored heat rather
         // than moving heat a second time.
-        match idem::pg::claim(&mut tx, &table, &adjust.claim, &adjust.payload)
-            .await
-            .map_err(idem_failure)?
+        // `claim_within`: a replay's two lock waits end by the deadline.
+        match idem::pg::claim_within(&mut tx, &table, &adjust.claim, &adjust.payload, || {
+            deadline.bound(ceiling)
+        })
+        .await
+        .map_err(claim_failure)?
         {
             Claimed::Fresh => {}
             Claimed::Replay(original) => {
