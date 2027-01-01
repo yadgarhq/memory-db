@@ -43,6 +43,12 @@ pub mod write;
 /// cross-package references are emitted as `super::super::common::v1::Meta`, so
 /// a flattened tree fails to compile with an error that points at generated code
 /// rather than at this file.
+///
+/// **`clippy::doc_lazy_continuation` IS ALLOWED FOR THE GENERATED FILE THAT
+/// NEEDS IT AND NOTHING ELSE**, as `yadgarhq/memory` and `yadgarhq/tag` allow
+/// it: memory.proto documents its rules with wrapped bulleted lists, and
+/// `prost` re-emits each comment line with one leading space, which the lint
+/// reads as an unindented continuation.
 pub mod pb {
     pub mod yadgar {
         pub mod common {
@@ -51,6 +57,7 @@ pub mod pb {
             }
         }
         pub mod memory {
+            #[allow(clippy::doc_lazy_continuation)]
             pub mod v1 {
                 tonic::include_proto!("yadgar.memory.v1");
             }
