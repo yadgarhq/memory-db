@@ -33,7 +33,10 @@ description = "The memory module's -db twin: the only writer of memories, servin
 # `v0.9.0` PROBES `vector` AND `fulltext-bm25` ON POSTGRESQL (memory M10):
 # `probe::pg::probe_into` adds both answers to the report `boot::engine`
 # asserts from server identity, and M11 requires `fulltext-bm25` (pg_textsearch).
-yadgar-store = { git = "https://github.com/yadgarhq/store.git", tag = "v0.9.4", features = [
+#
+# `v0.9.6` EXPORTS THE WRITE SESSION'S `lock_timeout` (yaadgaar 1167):
+# `pool::pg::set_local_lock_timeout`, which `txn::Held::begin_write` calls.
+yadgar-store = { git = "https://github.com/yadgarhq/store.git", tag = "v0.9.6", features = [
   "postgres",
 ] }
 # In tonic 0.14 prost codegen moved out to tonic-prost; there is no "prost"

@@ -21,32 +21,9 @@ use sqlx::pool::PoolConnection;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
 use yadgar_dial::Deadline;
+use yadgar_store::pool::pg::set_local_lock_timeout;
 
 use crate::sql::internal;
-
-/// What `lock_timeout` may never be: zero DISABLES it in PostgreSQL, the
-/// opposite of what a spent deadline means.
-const LOCK_WAIT_FLOOR: Duration = Duration::from_millis(1);
-
-/// PostgreSQL's `lock_timeout` is an int4 of milliseconds; a larger value makes
-/// `SET LOCAL` fail.
-const LOCK_WAIT_LIMIT: Duration = Duration::from_millis(2_147_483_647);
-
-/// The `lock_timeout` a write transaction sets: the wait [`Deadline::bound`]
-/// allows, min(`ceiling`, remaining - margin), never below one millisecond and
-/// never above PostgreSQL's limit of 2,147,483,647 ms.
-///
-/// THE CEILING is the pool's acquire timeout, the one "longest wait for a
-/// resource" the chart already bounds (`database.acquireTimeoutSeconds`, 1..13,
-/// below the caller's 14 s request timeout). It only binds a caller that sent
-/// no deadline, or one longer than it. Reusing it adds no compiled-in default
-/// and no chart knob (loop ruling D7, yaadgaar #729), and keeps a row-lock wait
-/// from outliving the wait for the connection that holds the transaction.
-pub(crate) fn lock_wait(deadline: Deadline, ceiling: Duration) -> Duration {
-    deadline
-        .bound(ceiling)
-        .clamp(LOCK_WAIT_FLOOR, LOCK_WAIT_LIMIT)
-}
 
 /// One connection out of `pool`, waited for no longer than the caller can
 /// still use it.
@@ -88,7 +65,8 @@ fn spent(waited: Duration) -> Status {
 pub struct Held {
     conn: PoolConnection<Postgres>,
     armed: bool,
-    /// The pool's acquire timeout, kept for [`lock_wait`].
+    /// The pool's acquire timeout: the ceiling of the write session's
+    /// `lock_timeout` (see [`Held::begin_write`]).
     ceiling: Duration,
 }
 
@@ -99,7 +77,14 @@ impl Held {
     /// transaction sqlx does not know about, and left armed on an error.
     ///
     /// **THE FIRST STATEMENT AFTER `BEGIN` IS `SET LOCAL lock_timeout`**, from
-    /// [`lock_wait`]. Without it a write blocked on a row lock waits until the
+    /// `yadgar_store::pool::pg::set_local_lock_timeout` (yaadgaar #1167). The
+    /// wait is what [`Deadline::bound`] allows, min(ceiling, remaining -
+    /// margin), with the pool's acquire timeout as THE CEILING: the one
+    /// "longest wait for a resource" the chart already bounds
+    /// (`database.acquireTimeoutSeconds`, 1..13, below the caller's 14 s
+    /// request timeout). It adds no compiled-in default and no chart knob (loop
+    /// ruling D7, yaadgaar #729). The store clamps it to 1 ms..2,147,483,647 ms:
+    /// zero would DISABLE the timeout. Without it a write blocked on a row lock waits until the
     /// caller's deadline drops the request, and ADR-1616's `55P03` arm
     /// (`UNAVAILABLE`, no retry) is unreachable. `LOCAL` ends with the
     /// transaction, so the pooled connection carries nothing to the next user.
@@ -107,7 +92,7 @@ impl Held {
     /// **THE TIMEOUT IS PER LOCK WAIT, NOT PER TRANSACTION.** PostgreSQL applies
     /// `lock_timeout` to each wait on its own. Update, Delete and AdjustHeat can
     /// wait twice (the claim row, then the memory row), so the total can pass
-    /// the caller's deadline. Tracked in yaadgaar #1167.
+    /// the caller's deadline. Tracked in yaadgaar #1501.
     pub async fn begin_write(
         &mut self,
         deadline: Deadline,
@@ -117,13 +102,7 @@ impl Held {
             .await
             .map_err(internal)?;
         self.armed = false;
-        // `SET` takes no bind parameter; the value is an integer we computed.
-        let set = format!(
-            "SET LOCAL lock_timeout = '{}ms'",
-            lock_wait(deadline, self.ceiling).as_millis()
-        );
-        sqlx::raw_sql(sqlx::AssertSqlSafe(set))
-            .execute(&mut *tx)
+        set_local_lock_timeout(&mut tx, deadline.bound(self.ceiling))
             .await
             .map_err(internal)?;
         Ok(tx)
@@ -143,6 +122,3 @@ impl Drop for Held {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;
