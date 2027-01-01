@@ -242,6 +242,9 @@ async fn a_project_row_with_no_project_is_not_read_by_another_project_less_calle
         .expect("the owner still reads it");
 }
 
+/// An empty team id would match a row with an empty `team_id`, so it never
+/// reaches the query: since ADR-1921 (proto v21.0.0) the scope is refused,
+/// naming the field, and the private row is not read.
 #[tokio::test]
 async fn a_caller_whose_team_list_holds_an_empty_id_does_not_read_a_private_row() {
     let world = World::fresh("memory_db_vis_empty_team_private").await;
@@ -250,8 +253,7 @@ async fn a_caller_whose_team_list_holds_an_empty_id_does_not_read_a_private_row(
         .await;
     let mut u2 = scope(U2, P_A, ScopeProjectClass::Org);
     u2.team_ids = vec![String::new()];
-    assert_eq!(
-        world.get(&u2, &id).await.unwrap_err().code(),
-        Code::NotFound
-    );
+    let status = world.get(&u2, &id).await.unwrap_err();
+    assert_eq!(status.code(), Code::InvalidArgument, "{status:?}");
+    assert!(status.message().contains("scope.team_ids"), "{status:?}");
 }
