@@ -62,8 +62,8 @@ pub fn scope_of(scope: &Option<Scope>) -> Result<&Scope, Status> {
     for project in &scope.project_ids {
         no_nul("scope.project_ids", project)?;
     }
-    read_set_of(scope)?;
     scope_bounds(scope)?;
+    read_set_of(scope)?;
     Ok(scope)
 }
 
@@ -78,11 +78,39 @@ pub const MAX_REQUEST_ID: usize = 128; // ADR-0569-EXCEPTION(CB): contract bound
 /// `Scope.instance_id`, in code points.
 pub const MAX_INSTANCE_ID: usize = 128; // ADR-0569-EXCEPTION(CB): contract bound, not a knob.
 
-/// The caller-supplied scope strings no column bounds, checked before any
-/// connection is taken. Each refusal is `INVALID_ARGUMENT` naming the field.
-/// Lengths count code points, never bytes. (`validate::scope_widths` bounds
-/// `user_id` and `project_id` against their columns, on the write paths.)
+/// `Scope.user_id`, in code points: the `owner_user_id` and claim `user_id`
+/// columns it binds to are 64 wide.
+pub const MAX_USER_ID: usize = 64; // ADR-0569-EXCEPTION(CB): contract bound, not a knob.
+/// `Scope.project_id` and each `Scope.project_ids` entry, in code points: the
+/// `project_id` columns are 255 wide.
+pub const MAX_PROJECT_ID: usize = 255; // ADR-0569-EXCEPTION(CB): contract bound, not a knob.
+
+/// The prefix of a project URN, `yadgar:project:<uuid>` (common.proto,
+/// ADR-1781). Only the prefix is checked, as task-db does: the proto states
+/// the prefix, not the id after it.
+const PROJECT_URN_PREFIX: &str = "yadgar:project:";
+
+/// The caller-supplied scope strings, checked before any connection is taken
+/// and before the read set. Each refusal is `INVALID_ARGUMENT` naming the
+/// field. Lengths count code points, never bytes.
+///
+/// DEMAND WHAT YOU READ (ADR-1921, stated in common.proto `Scope` since proto
+/// v21.0.0): every RPC that calls this reads `user_id` (the owner arm, the
+/// owner stamp, the claim key), so an empty one is refused, or every
+/// empty-user caller would share one identity. An empty `team_ids` entry
+/// would match a `team_id = ''` row, and every `project_ids` entry is bound
+/// into `project_id IN (...)`, so each is a project URN. An empty
+/// `project_id` is not refused: the proto states that refusal for task-db
+/// alone. (`validate::scope_widths` still bounds `user_id` and `project_id`
+/// on the write paths, as it did before.)
 fn scope_bounds(scope: &Scope) -> Result<(), Status> {
+    if scope.user_id.is_empty() {
+        return Err(Status::invalid_argument(
+            "scope.user_id is required and is attested by the gateway",
+        ));
+    }
+    bound("scope.user_id", &scope.user_id, MAX_USER_ID)?;
+    bound("scope.project_id", &scope.project_id, MAX_PROJECT_ID)?;
     bound("scope.request_id", &scope.request_id, MAX_REQUEST_ID)?;
     bound("scope.instance_id", &scope.instance_id, MAX_INSTANCE_ID)?;
     if scope.team_ids.len() > MAX_TEAM_IDS {
@@ -92,7 +120,21 @@ fn scope_bounds(scope: &Scope) -> Result<(), Status> {
         )));
     }
     for team in &scope.team_ids {
+        if team.is_empty() {
+            return Err(Status::invalid_argument(
+                "scope.team_ids holds an empty entry; every entry is a team id",
+            ));
+        }
         bound("scope.team_ids", team, MAX_TEAM_ID)?;
+    }
+    for project in &scope.project_ids {
+        if !project.starts_with(PROJECT_URN_PREFIX) {
+            return Err(Status::invalid_argument(format!(
+                "scope.project_ids holds an entry that is not a project id starting with \
+                 \"{PROJECT_URN_PREFIX}\""
+            )));
+        }
+        bound("scope.project_ids", project, MAX_PROJECT_ID)?;
     }
     Ok(())
 }
