@@ -9,7 +9,7 @@ use tonic::Status;
 
 use crate::pb::yadgar::common::v1::{Idempotency, Meta, Scope, ScopeProjectClass, Visibility};
 use crate::pb::yadgar::memory::v1::Memory;
-use crate::sql::no_nul;
+use crate::sql::{no_nul, MAX_TEAM_ID};
 
 /// The longest idempotency key, in characters (plan, Schema 2).
 const MAX_KEY_CHARS: usize = 255; // ADR-0569-EXCEPTION(CB): the claim column's width, a contract bound.
@@ -117,7 +117,9 @@ fn text(scope: &Scope, memory: &Memory, meta: &Meta) -> Result<(), Status> {
         64,
     )?;
     anchor_reason(memory.anchor_reason.as_deref())?;
-    width("memory.meta.team_id", &meta.team_id, 64)?;
+    // The scope bound, which the column matches since migration 13 (yaadgaar
+    // #1523): a TEAM memory's team is one of `scope.team_ids`.
+    width("memory.meta.team_id", &meta.team_id, MAX_TEAM_ID)?;
     scope_widths(scope)
 }
 

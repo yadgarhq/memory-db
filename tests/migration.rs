@@ -82,9 +82,9 @@ async fn insert_claim(pool: &PgPool, user: &str, key: &str) -> Result<(), sqlx::
 }
 
 #[tokio::test]
-async fn an_empty_database_boots_to_migration_12_with_the_three_tables() {
+async fn an_empty_database_boots_to_migration_13_with_the_three_tables() {
     let w = World::fresh("memory_db_migration_boot").await;
-    assert_eq!(w.applied, 12, "migrations 1-12 apply, and no other");
+    assert_eq!(w.applied, 13, "migrations 1-13 apply, and no other");
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.tables \
          WHERE table_schema = current_schema() \
@@ -283,7 +283,7 @@ async fn a_second_migrate_applies_nothing() {
     )
     .await
     .expect("migrate again");
-    assert_eq!(again, 12);
+    assert_eq!(again, 13);
 }
 
 /// Migrations 3, 8 and 9 (M11, ADR-1895): one `bm25` index, under migration
