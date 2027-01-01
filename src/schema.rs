@@ -30,6 +30,7 @@ pub fn migrations() -> Result<MigrationSet, MigrationError> {
         memory_deleted_at_index(),
         memory_write_rpc_created_at_index(),
         memory_graph_outbox(),
+        team_id_at_most_96(),
     ])
 }
 
@@ -333,5 +334,32 @@ fn memory_graph_outbox() -> Migration {
                   PRIMARY KEY (memory_id, version)
               )"
         .into(),
+    }
+}
+
+/// `memory.team_id` holds every legal team id (yaadgaar #1523).
+///
+/// A team id is `yadgar:team:` plus a name of up to 63 characters: 75 code
+/// points. iam-db's `iam_team.id` and the `scope.team_ids` bound
+/// (`sql::MAX_TEAM_ID`) are 96. Migration 1 made this column 64, so a team
+/// whose name is longer than 52 characters could not own a TEAM memory. 96, not
+/// 75: the column then holds every id the scope check admits, and a later
+/// change to the name rule needs no second migration.
+///
+/// - **`COLLATE "C"` IS RESTATED.** `ALTER COLUMN ... TYPE` without a COLLATE
+///   gives the column the new type's default collation, the database's. With
+///   the collation unchanged, a wider `varchar` is binary-coercible, so
+///   PostgreSQL rewrites no row and rebuilds no index: no index names the
+///   column (the bm25 index is on `fa_norm(content)`, the hnsw index on
+///   `embedding`).
+/// - `NOT NULL` and `DEFAULT ''` are kept by the ALTER.
+/// - Every stored value is at most 64 code points and fits.
+/// - argocd E4 (ADR-1099) admits only `ADD COLUMN` among `ALTER TABLE`
+///   clauses, so the pin that carries this needs a hand pin.
+fn team_id_at_most_96() -> Migration {
+    Migration {
+        version: 13,
+        name: "team_id_at_most_96".into(),
+        sql: r#"ALTER TABLE memory ALTER COLUMN team_id TYPE VARCHAR(96) COLLATE "C""#.into(),
     }
 }
