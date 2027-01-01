@@ -191,6 +191,7 @@ impl MemoryDb {
     ) -> Result<AdjustHeatResponse, Failure> {
         let table = ClaimTable::new(CLAIMS).map_err(idem_failure)?;
         let mut held = txn::acquire(&self.pool, deadline).await?;
+        let ceiling = held.ceiling();
         let mut tx = held.begin_write(deadline).await?;
         // THE CLAIM COMES FIRST, so a replay answers the stored heat rather
         // than moving heat a second time.
@@ -214,6 +215,10 @@ impl MemoryDb {
             }
         }
 
+        // THE SECOND LOCK WAIT, on the memory row: re-armed from what is left
+        // (ADR-1919 (3)). `record` after it updates the claim row this
+        // transaction took, so it waits on no one.
+        txn::Held::relock(&mut tx, deadline, ceiling).await?;
         let heat = match update(&mut tx, adjust).await {
             Ok(Some(heat)) if heat.is_finite() => heat,
             Ok(Some(_)) => {
