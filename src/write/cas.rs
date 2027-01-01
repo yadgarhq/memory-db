@@ -188,6 +188,7 @@ impl MemoryDb {
         deadline: Deadline,
     ) -> Result<UpdateMemoryResponse, Failure> {
         let mut held = txn::acquire(&self.pool, deadline).await?;
+        let ceiling = held.ceiling();
         let mut tx = held.begin_write(deadline).await?;
         // THE CLAIM COMES FIRST, so a replay answers before the CAS below
         // runs against a version the first attempt already moved.
@@ -200,6 +201,11 @@ impl MemoryDb {
             return Err(refused());
         };
 
+        // THE SECOND LOCK WAIT, on the memory row: re-armed from what is left
+        // (ADR-1919 (3)). The statements after it wait on nothing another
+        // session holds: the outbox key is this row's new version, under this
+        // row's lock, and `record` updates the claim row this transaction took.
+        txn::Held::relock(&mut tx, deadline, ceiling).await?;
         let mut query = Builder::new("UPDATE memory SET version = version + 1, updated_at = now()");
         query.push(", updated_by = ");
         query.push_bind(cas.scope.user_id.clone());
@@ -284,6 +290,7 @@ impl MemoryDb {
         deadline: Deadline,
     ) -> Result<DeleteMemoryResponse, Failure> {
         let mut held = txn::acquire(&self.pool, deadline).await?;
+        let ceiling = held.ceiling();
         let mut tx = held.begin_write(deadline).await?;
         if let Some(original) = cas.claim(&mut tx).await? {
             tx.rollback().await.map_err(engine)?;
@@ -294,6 +301,8 @@ impl MemoryDb {
             return Err(refused());
         };
 
+        // THE SECOND LOCK WAIT, as in `update_once`.
+        txn::Held::relock(&mut tx, deadline, ceiling).await?;
         let mut query = Builder::new(
             "UPDATE memory SET deleted_at = now(), version = version + 1, updated_at = now()",
         );

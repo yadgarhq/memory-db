@@ -10,7 +10,7 @@ use std::future::Future;
 
 use sqlx::postgres::PgRow;
 use tonic::Status;
-use yadgar_dial::Deadline;
+use yadgar_dial::{Deadline, DEADLINE_MARGIN};
 use yadgar_store::sqlstate::{self, Contention};
 
 use super::{internal, Builder};
@@ -51,7 +51,11 @@ where
             Ok(answer) => return Ok(answer),
             Err(Failure::Status(status)) => return Err(status),
             Err(Failure::Contended(contention)) => {
-                let spent = deadline.remaining().is_some_and(|left| left.is_zero());
+                // ADR-1919 (4): with no more than the margin left, the caller
+                // is about to give up, so no retry starts (ADR-1021).
+                let spent = deadline
+                    .remaining()
+                    .is_some_and(|left| left <= DEADLINE_MARGIN);
                 if retries < contention.retries() && !spent {
                     retries += 1;
                     continue;

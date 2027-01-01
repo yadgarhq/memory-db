@@ -91,8 +91,9 @@ impl Held {
     ///
     /// **THE TIMEOUT IS PER LOCK WAIT, NOT PER TRANSACTION.** PostgreSQL applies
     /// `lock_timeout` to each wait on its own. Update, Delete and AdjustHeat can
-    /// wait twice (the claim row, then the memory row), so the total can pass
-    /// the caller's deadline. Tracked in yaadgaar #1501.
+    /// wait twice (the claim row, then the memory row), so a write that can
+    /// wait again calls [`Held::relock`] before each later locking statement
+    /// (ADR-1919 (3), yaadgaar #1501).
     pub async fn begin_write(
         &mut self,
         deadline: Deadline,
@@ -106,6 +107,40 @@ impl Held {
             .await
             .map_err(internal)?;
         Ok(tx)
+    }
+
+    /// The ceiling [`Held::relock`] needs, read before [`Held::begin_write`]
+    /// borrows this connection for the transaction.
+    pub fn ceiling(&self) -> Duration {
+        self.ceiling
+    }
+
+    /// Re-arm `lock_timeout` from what is left of the caller's deadline, before
+    /// a second or later statement that can wait on a lock (ADR-1919 (3),
+    /// yaadgaar #1501).
+    ///
+    /// PostgreSQL applies `lock_timeout` to each lock wait on its own, so the
+    /// bound [`Held::begin_write`] set covers only the first wait: a second
+    /// wait would get the whole bound again, and the two together could pass
+    /// the caller's deadline. Re-armed with [`Deadline::bound`] from the
+    /// deadline's absolute instant, the waits together end by the deadline
+    /// less its margin. `ceiling` is [`Held::ceiling`], as in `begin_write`.
+    ///
+    /// With no more than the margin left, it answers `DEADLINE_EXCEEDED` and
+    /// sends nothing, as [`acquire`] does: the caller is about to give up.
+    pub async fn relock(
+        tx: &mut Transaction<'_, Postgres>,
+        deadline: Deadline,
+        ceiling: Duration,
+    ) -> Result<(), Status> {
+        let bound = deadline.bound(ceiling);
+        if bound.is_zero() {
+            return Err(Status::deadline_exceeded(
+                "the caller's deadline passed before the next lock wait",
+            ));
+        }
+        set_local_lock_timeout(tx, bound).await.map_err(internal)?;
+        Ok(())
     }
 
     /// The connection, for a statement outside any transaction.
