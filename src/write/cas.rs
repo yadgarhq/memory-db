@@ -33,6 +33,8 @@
 //! read path shares: a deadlock (`40P01`) retries the whole transaction, a lock
 //! timeout (`55P03`) answers `UNAVAILABLE` at once.
 
+use std::time::Duration;
+
 use prost::Message as _;
 use sqlx::types::Json;
 use sqlx::Row as _;
@@ -41,7 +43,7 @@ use yadgar_dial::Deadline;
 use yadgar_store::idem::{self, Claim, ClaimTable, Claimed};
 
 use super::mask::{self, Field, Mask};
-use super::{idem_failure, payload, validate, CLAIMS};
+use super::{claim_failure, idem_failure, payload, validate, CLAIMS};
 use crate::graph_outbox;
 use crate::pb::yadgar::common::v1::{Meta, Scope};
 use crate::pb::yadgar::memory::v1::*;
@@ -116,14 +118,20 @@ impl<'a> Cas<'a> {
     }
 
     /// Take the claim. `Ok(Some(bytes))` is a replay of the stored answer.
+    /// A replay's two lock waits end by `deadline` (`claim_within`, ADR-1919
+    /// (3)); `ceiling` is [`txn::Held::ceiling`].
     async fn claim(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        deadline: Deadline,
+        ceiling: Duration,
     ) -> Result<Option<Vec<u8>>, Failure> {
         let table = ClaimTable::new(CLAIMS).map_err(idem_failure)?;
-        match idem::pg::claim(tx, &table, &self.claim, &self.payload)
-            .await
-            .map_err(idem_failure)?
+        match idem::pg::claim_within(tx, &table, &self.claim, &self.payload, || {
+            deadline.bound(ceiling)
+        })
+        .await
+        .map_err(claim_failure)?
         {
             Claimed::Fresh => Ok(None),
             Claimed::Replay(original) => Ok(Some(original)),
@@ -192,7 +200,7 @@ impl MemoryDb {
         let mut tx = held.begin_write(deadline).await?;
         // THE CLAIM COMES FIRST, so a replay answers before the CAS below
         // runs against a version the first attempt already moved.
-        if let Some(original) = cas.claim(&mut tx).await? {
+        if let Some(original) = cas.claim(&mut tx, deadline, ceiling).await? {
             tx.rollback().await.map_err(engine)?;
             return decode(&original);
         }
@@ -292,7 +300,7 @@ impl MemoryDb {
         let mut held = txn::acquire(&self.pool, deadline).await?;
         let ceiling = held.ceiling();
         let mut tx = held.begin_write(deadline).await?;
-        if let Some(original) = cas.claim(&mut tx).await? {
+        if let Some(original) = cas.claim(&mut tx, deadline, ceiling).await? {
             tx.rollback().await.map_err(engine)?;
             return decode(&original);
         }

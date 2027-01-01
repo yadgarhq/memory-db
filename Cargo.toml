@@ -36,7 +36,11 @@ description = "The memory module's -db twin: the only writer of memories, servin
 #
 # `v0.9.6` EXPORTS THE WRITE SESSION'S `lock_timeout` (yaadgaar 1167):
 # `pool::pg::set_local_lock_timeout`, which `txn::Held::begin_write` calls.
-yadgar-store = { git = "https://github.com/yadgarhq/store.git", tag = "v0.9.6", features = [
+#
+# `v0.9.8` BOUNDS BOTH LOCK WAITS OF A KEYED REPLAY (ADR-1919 (3), yaadgaar
+# 1525): `idem::pg::claim_within` re-arms `lock_timeout` before the replay's
+# `FOR UPDATE`, and `pool::pg::relock`, which `txn::Held::relock` calls.
+yadgar-store = { git = "https://github.com/yadgarhq/store.git", tag = "v0.9.8", features = [
   "postgres",
 ] }
 # In tonic 0.14 prost codegen moved out to tonic-prost; there is no "prost"
