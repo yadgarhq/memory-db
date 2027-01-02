@@ -2784,7 +2784,7 @@ dependencies = [
 [[package]]
 name = "yadgar-sweep"
 version = "0.1.0"
-source = "git+https://github.com/yadgarhq/sweep.git?tag=v0.1.11#efbbf289f2cb1e4fab3bf00cab3ddb4bee30a0e3"
+source = "git+https://github.com/yadgarhq/sweep.git?tag=v0.1.12#89dbaefd412febd18457332d7340192da7b37c03"
 dependencies = [
  "metrics",
  "sqlx",
