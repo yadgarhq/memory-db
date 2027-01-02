@@ -37,3 +37,11 @@ tls:
 # and the schema refuses it.
 projectValidation:
   orgGrants: "counting"
+#
+# retention: plan M21 (ADR-1851 step 3) gives RETENTION_CLAIM_DAYS and
+# RETENTION_TOMBSTONE_DAYS no default, and the schema requires the block and
+# both keys. 30 days each is the value the parent chart's own fixtures state
+# for task-db and block-db, so every offline render measures the same pod.
+retention:
+  claimDays: 30
+  tombstoneDays: 30

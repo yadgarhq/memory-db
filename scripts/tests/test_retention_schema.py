@@ -1,9 +1,9 @@
-"""`retention.claimDays` and `retention.tombstoneDays`, declared OPTIONAL (plan M21,
-ADR-1851 step 1; ADR-1721, ADR-1841).
+"""`retention.claimDays` and `retention.tombstoneDays`, REQUIRED with no default
+(plan M21, ADR-1851 step 3; ADR-1721, ADR-1841).
 
-The block is in the schema so the parent chart can set both keys. Neither is
-`required`, `values.yaml` ships no default, and a key that is absent renders no
-variable, so the binary starts no sweep for it. Step 3 makes both required.
+The schema requires the block and both keys, `values.yaml` ships no default, and
+a render that omits either key is refused naming it, so the binary never boots
+without a window.
 
 Assertions name the key, never helm's own sentence, which differs across helm
 releases (see `test_values_schema.py`).
@@ -41,20 +41,52 @@ def env_of(manifest: str) -> dict[str, str]:
     raise AssertionError("no Deployment rendered")
 
 
-def test_a_render_without_either_key_succeeds_and_sets_no_variable() -> None:
+def baseline_without(tmp_path: Path, retention: str) -> subprocess.CompletedProcess[str]:
+    """A render from the CI baseline with its `retention` block replaced.
+
+    `chart/ci/values.yaml` states both keys, so an absence is made by rendering
+    the baseline's other keys with a `retention` block of the caller's choosing.
+    """
+    baseline = yaml.safe_load(CI_VALUES.read_text())
+    del baseline["retention"]
+    without = tmp_path / "without-retention.yaml"
+    without.write_text(yaml.safe_dump(baseline) + retention)
+    binary = shutil.which("helm")
+    assert binary, "helm is not on PATH; this suite renders the chart (ADR-0650)"
+    return subprocess.run(
+        [binary, "template", "ret", str(CHART), "-f", str(without)],
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_the_ci_baseline_renders_both_variables() -> None:
     result = render()
     assert result.returncode == 0, result.stderr
     env = env_of(result.stdout)
-    assert "RETENTION_CLAIM_DAYS" not in env
-    assert "RETENTION_TOMBSTONE_DAYS" not in env
+    assert env["RETENTION_CLAIM_DAYS"] == "30"
+    assert env["RETENTION_TOMBSTONE_DAYS"] == "30"
 
 
-def test_an_empty_retention_block_renders_as_no_block(tmp_path: Path) -> None:
-    values = tmp_path / "empty-retention.yaml"
-    values.write_text("retention: {}\n")
-    empty = render("-f", str(values))
-    assert empty.returncode == 0, empty.stderr
-    assert empty.stdout == render().stdout
+def test_a_render_without_the_retention_block_is_refused_naming_it(tmp_path: Path) -> None:
+    result = baseline_without(tmp_path, "")
+    assert result.returncode != 0, result.stdout
+    assert "retention" in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize("stated,missing", [("claimDays", "tombstoneDays"), ("tombstoneDays", "claimDays")])
+def test_a_render_without_one_key_is_refused_naming_the_other(
+    tmp_path: Path, stated: str, missing: str
+) -> None:
+    result = baseline_without(tmp_path, f"retention:\n  {stated}: 30\n")
+    assert result.returncode != 0, result.stdout
+    assert missing in result.stderr, result.stderr
+
+
+def test_an_empty_retention_block_is_refused(tmp_path: Path) -> None:
+    result = baseline_without(tmp_path, "retention: {}\n")
+    assert result.returncode != 0, result.stdout
+    assert "claimDays" in result.stderr or "retention" in result.stderr, result.stderr
 
 
 def test_both_keys_render_their_variables() -> None:
@@ -63,14 +95,6 @@ def test_both_keys_render_their_variables() -> None:
     env = env_of(result.stdout)
     assert env["RETENTION_CLAIM_DAYS"] == "30"
     assert env["RETENTION_TOMBSTONE_DAYS"] == "45"
-
-
-def test_one_key_renders_only_its_own_variable() -> None:
-    result = render("--set", "retention.tombstoneDays=30")
-    assert result.returncode == 0, result.stderr
-    env = env_of(result.stdout)
-    assert env["RETENTION_TOMBSTONE_DAYS"] == "30"
-    assert "RETENTION_CLAIM_DAYS" not in env
 
 
 @pytest.mark.parametrize("days", ["1", "3650"])

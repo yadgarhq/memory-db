@@ -273,18 +273,13 @@ spec:
             # binary; values.yaml carries the bound and its arithmetic.
             - name: DB_MIGRATION_LOCK_TIMEOUT_SECONDS
               value: {{ .Values.database.migrationLockTimeoutSeconds | int64 | quote }}
-            # THE RETENTION WINDOWS (plan M21, ADR-1851 step 1). OPTIONAL in
-            # this release: each variable is rendered only when its key is
-            # set, and the binary starts no sweep for a window it was not
-            # given. `values.yaml` ships no default (ADR-1721, ADR-1841).
-            {{- with (.Values.retention | default dict).claimDays }}
+            # THE RETENTION WINDOWS (plan M21, ADR-1851 step 3). REQUIRED, no
+            # default: the schema requires both keys, and the binary refuses to
+            # boot without either variable (ADR-1721, ADR-1841).
             - name: RETENTION_CLAIM_DAYS
-              value: {{ . | int64 | quote }}
-            {{- end }}
-            {{- with (.Values.retention | default dict).tombstoneDays }}
+              value: {{ .Values.retention.claimDays | int64 | quote }}
             - name: RETENTION_TOMBSTONE_DAYS
-              value: {{ . | int64 | quote }}
-            {{- end }}
+              value: {{ .Values.retention.tombstoneDays | int64 | quote }}
             # THE NUMBER THE AUTOSCALER MAY REACH, not the number running now.
             # It is the multiplier in the headroom check above, so wiring
             # replicaCount while KEDA scales to autoscaling.maxReplicas would

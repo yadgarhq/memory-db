@@ -1,17 +1,15 @@
 //! `retention.claimDays` (ADR-1841) and `retention.tombstoneDays` (ADR-1721):
 //! the two sweep windows (plan M21).
 //!
-//! **OPTIONAL IN THIS RELEASE, AND FAIL CLOSED.** Both keys are schema-required
-//! with no default in the end state. ADR-1851 lands a new required key in three
-//! releases, and this is the first: the chart declares each key without
-//! `required`, and a key that is absent renders no variable. An absent variable
-//! is `None` here, and no sweep starts for it, so nothing is deleted without a
-//! window somebody stated. There is NO compiled-in default (ADR-0569): a missing
-//! window never becomes a number. Step 3 makes both keys required in the chart,
-//! and this reader then refuses an absent one as `database.*` knobs do.
+//! **REQUIRED, WITH NO DEFAULT.** Both keys are schema-required (ADR-1851 step 3,
+//! the last of the three releases that land a new required key). The chart
+//! renders each variable from its key, and this reader refuses an absent one as
+//! the `database.*` knobs do, naming the variable and the chart key. There is NO
+//! compiled-in default (ADR-0569): a missing window never becomes a number, and
+//! the binary never runs without both sweeps.
 //!
-//! A value that IS there and cannot be a window refuses the boot, naming the
-//! variable and the chart key: absent, empty and out of range are three
+//! A value that is there and cannot be a window also refuses the boot, naming
+//! the variable and the chart key: absent, empty and out of range are three
 //! different mistakes and read as three different sentences. Helm renders a
 //! nulled value as `""`, so empty is not read as absent.
 //!
@@ -38,23 +36,16 @@ pub const TOMBSTONE_DAYS_MIN: u32 = 1;
 /// The longest tombstone window, ten years.
 pub const TOMBSTONE_DAYS_MAX: u32 = 3650;
 
-/// The windows the chart stated. `None` is "not stated": that sweep stays off.
+/// The windows the chart stated. Both are always present: a value that is not
+/// stated, or cannot be a window, refuses the boot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Retention {
-    claim_days: Option<u32>,
-    tombstone_days: Option<u32>,
+    claim_days: u32,
+    tombstone_days: u32,
 }
 
 impl Retention {
-    /// Neither window stated: no sweep starts.
-    pub const fn unset() -> Self {
-        Self {
-            claim_days: None,
-            tombstone_days: None,
-        }
-    }
-
-    /// Read both windows, refusing a value that is there and unusable.
+    /// Read both windows, refusing one that is absent or unusable.
     ///
     /// Takes the environment as a lookup, as `pool_config` does, so a test
     /// states a whole environment without mutating the process.
@@ -79,13 +70,13 @@ impl Retention {
         })
     }
 
-    /// Days an `AdjustHeat` claim is kept, if stated.
-    pub const fn claim_days(&self) -> Option<u32> {
+    /// Days an `AdjustHeat` claim is kept.
+    pub const fn claim_days(&self) -> u32 {
         self.claim_days
     }
 
-    /// Days a soft-deleted memory is kept, if stated.
-    pub const fn tombstone_days(&self) -> Option<u32> {
+    /// Days a soft-deleted memory is kept.
+    pub const fn tombstone_days(&self) -> u32 {
         self.tombstone_days
     }
 }
@@ -97,15 +88,12 @@ fn window(
     min: u32,
     max: u32,
     why: &'static str,
-) -> Result<Option<u32>, BootError> {
-    // ABSENT is the only "not stated". A set-but-empty variable falls through to
-    // `env_parsed`, which refuses it as EMPTY.
-    if env(key).is_none() {
-        return Ok(None);
-    }
+) -> Result<u32, BootError> {
+    // `env_parsed` refuses an ABSENT variable and an EMPTY one, each naming the
+    // variable and the chart key.
     let days: u32 = env_parsed(env, key, chart_key)?;
     if (min..=max).contains(&days) {
-        Ok(Some(days))
+        Ok(days)
     } else {
         Err(BootError::OutOfRange {
             key,

@@ -1,13 +1,10 @@
 //! `retention.claimDays` and `retention.tombstoneDays` in the chart (plan M21,
-//! ADR-1721, ADR-1841, ADR-1851 step 1).
+//! ADR-1721, ADR-1841, ADR-1851 step 3).
 //!
-//! Both are declared OPTIONAL integers with no default in `values.yaml`:
-//! ADR-1851 lands a new required key in three releases, and this is the first.
-//! The parent chart cannot set a key this schema does not declare, so the
-//! schema declares it. A key that is absent renders no variable, and the
-//! binary then starts no sweep for it (fail closed: nothing is erased without
-//! a stated window). Step 3 adds both keys to `required`; the criterion of
-//! § M21 that reads "required" and "a render without it fails" is that step's.
+//! Both are REQUIRED integers with no default in `values.yaml`: ADR-1851 lands
+//! a new required key in three releases, and this is the third. The schema
+//! requires the block at the root and both keys inside it, so a render without
+//! either is refused, and the binary refuses to boot without either variable.
 //!
 //! The bounds are pinned by literals (ADR-0599), and against the constants the
 //! binary refuses with, so the chart and the binary cannot drift.
@@ -67,23 +64,26 @@ fn claim_days_is_an_integer_from_2_to_3650() {
     assert_eq!(leaf["maximum"], 3650);
 }
 
-/// ADR-1851 step 1: declared, and not required, in this release.
+/// ADR-1851 step 3: the root requires the block, and the block requires both.
 #[test]
-fn neither_key_is_required_yet() {
+fn both_keys_are_required() {
     let schema = schema();
     let block = retention();
-    let block_required = block.get("required").and_then(|r| r.as_array());
-    assert!(
-        block_required.is_none_or(|r| r.is_empty()),
-        "retention.required must stay empty until step 3: {block_required:?}"
-    );
+    let mut block_required: Vec<&str> = block["required"]
+        .as_array()
+        .expect("retention.required")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    block_required.sort_unstable();
+    assert_eq!(block_required, ["claimDays", "tombstoneDays"]);
     let root: Vec<&str> = schema["required"]
         .as_array()
         .expect("root required")
         .iter()
         .filter_map(|v| v.as_str())
         .collect();
-    assert!(!root.contains(&"retention"), "{root:?}");
+    assert!(root.contains(&"retention"), "{root:?}");
 }
 
 #[test]
@@ -127,9 +127,10 @@ fn the_names_are_pinned_by_literals() {
     assert_eq!(TOMBSTONE_DAYS_CHART_KEY, "retention.tombstoneDays");
 }
 
-/// Each variable is rendered only when its key is set, and from its own key.
+/// Each variable is rendered unconditionally, from its own key: no `with`
+/// guard stands between a missing key and a missing variable.
 #[test]
-fn the_deployment_renders_each_variable_only_when_set() {
+fn the_deployment_renders_each_variable_from_its_own_key() {
     let template = read("chart/templates/deployment.yaml");
     for (var, key) in [
         (CLAIM_DAYS_KEY, "claimDays"),
@@ -138,16 +139,15 @@ fn the_deployment_renders_each_variable_only_when_set() {
         let at = template
             .find(&format!("- name: {var}"))
             .unwrap_or_else(|| panic!("the Deployment renders {var}"));
-        let guard = template[..at].rfind("{{- with").expect("a `with` guard");
-        let line = template[guard..].lines().next().expect("guard line");
+        let before = template[..at].lines().last().unwrap_or_default();
         assert!(
-            line.contains(&format!("retention | default dict).{key}")),
-            "{var} is guarded by .Values.retention.{key}: {line}"
+            !before.contains("{{- with"),
+            "{var} must not sit behind a `with` guard: {before}"
         );
-        let end = template[at..].find("{{- end }}").expect("guard closes");
+        let value = template[at..].lines().nth(1).expect("value line");
         assert!(
-            template[at..at + end].contains("{{ . | int64 | quote }}"),
-            "{var} takes the guarded value"
+            value.contains(&format!(".Values.retention.{key} | int64 | quote")),
+            "{var} takes .Values.retention.{key}: {value}"
         );
     }
 }
