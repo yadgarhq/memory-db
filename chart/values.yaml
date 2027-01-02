@@ -290,10 +290,8 @@ database:
 # `chart/ci/values.yaml` states `counting` so every shared gate that renders
 # this chart offline has a value.
 #
-# `projectValidation.mode` is DEPRECATED and ignored (ADR-1894, yaadgaar #1170):
-# the schema still accepts it so a parent that has not stopped setting it
-# renders, but nothing renders it and the binary does not read it. Remove it
-# from your values.
+# `projectValidation.mode` is REMOVED (ADR-1894, yaadgaar #1170): the schema
+# refuses a values set that states it. Delete it from your values.
 #
 # projectValidation:
 #   orgGrants: "enforcing"

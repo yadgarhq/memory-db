@@ -334,8 +334,8 @@ spec:
             # UNCONDITIONALLY: the binary reads it with no default and refuses
             # to boot without it. The arm is on only when it is `enforcing`.
             # `templates/render-checks.yaml` refuses an absent or unknown value
-            # by name before this renders. `projectValidation.mode` is not
-            # rendered: the binary ignores it (ADR-1894, yaadgaar #1170).
+            # by name before this renders. `projectValidation.mode` is removed:
+            # the schema refuses it (ADR-1894, yaadgaar #1170).
             - name: PROJECT_VALIDATION_ORG_GRANTS
               value: {{ .Values.projectValidation.orgGrants | quote }}
             {{- end }}

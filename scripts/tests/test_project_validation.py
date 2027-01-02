@@ -1,7 +1,7 @@
 """`projectValidation` (memory M3, MO17 (a)): `orgGrants` is required with no
 default, rendered as PROJECT_VALIDATION_ORG_GRANTS, and refused by name unless
-it is "counting" or "enforcing". `mode` is deprecated and ignored (ADR-1894,
-yaadgaar #1170): the schema accepts it, nothing renders it.
+it is "counting" or "enforcing". `mode` is removed (ADR-1894, yaadgaar #1170,
+ADR-1851 step 3): the closed schema refuses a values set that states it.
 
 Every render starts from `chart/ci/values.yaml`, as the shared gates do, and
 overrides `projectValidation` alone.
@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from test_values_schema import extract_refusal
 
 REPO = Path(__file__).resolve().parents[2]
 CHART = REPO / "chart"
@@ -64,17 +65,15 @@ def test_each_stated_value_renders_verbatim(grants: str, tmp_path: Path) -> None
     assert env_of(result.stdout)["PROJECT_VALIDATION_ORG_GRANTS"] == grants
 
 
-@pytest.mark.parametrize("mode", ['"enforcing"', '"counting"', '"Enforcing"', "true", '""'])
-def test_a_stated_mode_is_accepted_and_never_rendered(mode: str, tmp_path: Path) -> None:
-    """ADR-1851 step 1: a parent that still sets `mode` must render. Any value,
-    even one the old check refused, is ignored."""
+@pytest.mark.parametrize("mode", ['"enforcing"', '"counting"', "true", '""'])
+def test_a_stated_mode_is_refused_naming_the_key(mode: str, tmp_path: Path) -> None:
+    """ADR-1851 step 3: the key is gone, so the closed schema refuses it by
+    path and key, on either measured helm shape."""
     result = render(
         f'projectValidation:\n  mode: {mode}\n  orgGrants: "enforcing"\n', tmp_path
     )
-    assert result.returncode == 0, result.stderr
-    env = env_of(result.stdout)
-    assert "PROJECT_VALIDATION_MODE" not in env
-    assert env["PROJECT_VALIDATION_ORG_GRANTS"] == "enforcing"
+    assert result.returncode != 0, result.stdout
+    assert extract_refusal(result.stderr) == (("projectValidation",), "mode"), result.stderr
 
 
 @pytest.mark.parametrize("value", ['"on"', '""', "true", '"Enforcing"'])
@@ -85,7 +84,7 @@ def test_any_other_org_grants_is_refused_naming_the_key(value: str, tmp_path: Pa
 
 
 def test_an_absent_org_grants_is_refused_naming_the_key(tmp_path: Path) -> None:
-    result = render('projectValidation:\n  mode: "enforcing"\n  orgGrants: null\n', tmp_path)
+    result = render("projectValidation:\n  orgGrants: null\n", tmp_path)
     assert result.returncode != 0, result.stdout
     assert "orgGrants" in result.stderr, result.stderr
 
