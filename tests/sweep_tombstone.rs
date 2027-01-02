@@ -236,7 +236,7 @@ async fn start_runs_a_first_pass_and_stops_on_shutdown() {
 /// arm left to start nothing.
 #[tokio::test]
 async fn start_spawns_both_loops_and_erases_past_the_stated_window() {
-    let world = World::fresh("memory_db_sweep_tomb_both").await;
+    let world = World::fresh("memory_db_sweep_tomb_spawns2").await;
     let id = world.created(&s1(), c1()).await;
     world
         .set(&id, "deleted_at = now() - interval '4000 days'")
