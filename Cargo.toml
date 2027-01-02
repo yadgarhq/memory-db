@@ -64,7 +64,7 @@ tonic-prost = "0.14"
 prost = "0.14"
 prost-types = "0.14"
 # The shared instrumentation seam (D67), pinned by release tag like every in-org crate.
-yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.6", features = ["grpc"] }
+yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.8", features = ["grpc"] }
 # WHICH SIGNALS END THIS PROCESS, decided once for the estate rather than once
 # per repository (ADR-0526's pin, D19's rule). `boot::shutdown` was the fifth
 # copy of one function and the only one that did not match the other four, which
@@ -119,7 +119,7 @@ pgvector = { version = "0.4", features = ["sqlx"] }
 # the same `yadgar-store` tag as this crate and on `metrics` 0.25, the facade
 # `yadgar-telemetry` v0.3.x installs the recorder on. The crate's own
 # `Cargo.toml` says 0.1.0 at every tag; the tag is what pins it.
-yadgar-sweep = { git = "https://github.com/yadgarhq/sweep.git", tag = "v0.1.8", features = [
+yadgar-sweep = { git = "https://github.com/yadgarhq/sweep.git", tag = "v0.1.11", features = [
   "postgres",
 ] }
 # NO `signal` FEATURE. It was here for `boot::shutdown`'s own `signal::unix`
