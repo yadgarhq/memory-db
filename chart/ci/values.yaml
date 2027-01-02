@@ -33,7 +33,7 @@ tls:
 # projectValidation: memory M3 (MO17 (a)) gives PROJECT_VALIDATION_ORG_GRANTS
 # no default, and the schema requires the block. `counting` is the gateway
 # chart's own shipped value, and the safe direction: the PROJECT read arm stays
-# off, so a PROJECT memory reads as owner-only. `mode` is deprecated and
-# ignored (ADR-1894), so it is not stated.
+# off, so a PROJECT memory reads as owner-only. `mode` is removed (ADR-1894),
+# and the schema refuses it.
 projectValidation:
   orgGrants: "counting"

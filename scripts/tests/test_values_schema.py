@@ -75,10 +75,6 @@ EXTRA_PATHS = {
     # moved to REQUIRED_NO_DEFAULT below in B-U5.
     ("tls", "clientCaSecret"),
     ("tls", "clientCaSecretKey"),
-    # ADR-1894 (yaadgaar #1170): deprecated and ignored. Accepted so a parent
-    # that has not yet stopped setting it renders (ADR-1851 step 1); nothing
-    # renders it and the binary does not read it. `values.yaml` ships none.
-    ("projectValidation", "mode"),
     # Plan M21, ADR-1851 step 1: the two sweep windows, declared OPTIONAL so a
     # parent chart can set them. `values.yaml` ships neither; step 3 moves both
     # to REQUIRED_NO_DEFAULT.
@@ -102,7 +98,7 @@ REQUIRED_NO_DEFAULT = {
     # renders it either.
     ("tls", "clientAuth"),
     # memory M3 (MO17 (a)): the binary reads PROJECT_VALIDATION_ORG_GRANTS with
-    # no default. `mode` is deprecated and ignored (ADR-1894).
+    # no default. `mode` is removed (ADR-1894), and the schema refuses it.
     ("projectValidation", "orgGrants"),
 }
 
