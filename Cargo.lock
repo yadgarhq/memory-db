@@ -2702,7 +2702,7 @@ dependencies = [
 [[package]]
 name = "yadgar-dial"
 version = "0.1.0"
-source = "git+https://github.com/yadgarhq/dial.git?tag=v0.3.5#124d978175ee22beb1c0577f159b37ec5a6e9b6b"
+source = "git+https://github.com/yadgarhq/dial.git?tag=v0.3.8#d4c37a3626dbc480c4562aa627100e9d6139531a"
 dependencies = [
  "metrics",
  "rustls",
@@ -2754,7 +2754,7 @@ dependencies = [
  "yadgar-lifecycle",
  "yadgar-store 0.1.0 (git+https://github.com/yadgarhq/store.git?tag=v0.9.8)",
  "yadgar-sweep",
- "yadgar-telemetry",
+ "yadgar-telemetry 0.1.0 (git+https://github.com/yadgarhq/telemetry.git?tag=v0.3.10)",
 ]
 
 [[package]]
@@ -2792,7 +2792,25 @@ dependencies = [
  "tokio",
  "tracing",
  "yadgar-store 0.1.0 (git+https://github.com/yadgarhq/store.git?tag=v0.9.7)",
- "yadgar-telemetry",
+ "yadgar-telemetry 0.1.0 (git+https://github.com/yadgarhq/telemetry.git?tag=v0.3.8)",
+]
+
+[[package]]
+name = "yadgar-telemetry"
+version = "0.1.0"
+source = "git+https://github.com/yadgarhq/telemetry.git?tag=v0.3.10#b0efc7fd52d1e4254c483afeac519af89ec9317f"
+dependencies = [
+ "metrics",
+ "metrics-exporter-prometheus",
+ "prost",
+ "prost-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tonic",
+ "tonic-prost-build",
+ "tonic-types",
+ "tracing",
 ]
 
 [[package]]
@@ -2807,9 +2825,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
- "tonic",
  "tonic-prost-build",
- "tonic-types",
  "tracing",
 ]
 
