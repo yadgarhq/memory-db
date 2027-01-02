@@ -75,11 +75,6 @@ EXTRA_PATHS = {
     # moved to REQUIRED_NO_DEFAULT below in B-U5.
     ("tls", "clientCaSecret"),
     ("tls", "clientCaSecretKey"),
-    # Plan M21, ADR-1851 step 1: the two sweep windows, declared OPTIONAL so a
-    # parent chart can set them. `values.yaml` ships neither; step 3 moves both
-    # to REQUIRED_NO_DEFAULT.
-    ("retention", "claimDays"),
-    ("retention", "tombstoneDays"),
 }
 
 # THE EXACT SET OF SCHEMA LEAVES THIS CHART REQUIRES AND SHIPS NO DEFAULT FOR
@@ -100,6 +95,10 @@ REQUIRED_NO_DEFAULT = {
     # memory M3 (MO17 (a)): the binary reads PROJECT_VALIDATION_ORG_GRANTS with
     # no default. `mode` is removed (ADR-1894), and the schema refuses it.
     ("projectValidation", "orgGrants"),
+    # Plan M21, ADR-1851 step 3: the two sweep windows. The binary reads
+    # RETENTION_CLAIM_DAYS and RETENTION_TOMBSTONE_DAYS with no default.
+    ("retention", "claimDays"),
+    ("retention", "tombstoneDays"),
 }
 
 # THE TWO MESSAGE SHAPES MEASURED: 3.20.2 and 4.3.0 (this builder's own pair,
@@ -411,14 +410,18 @@ def assert_schema_refuses_client_auth(result: subprocess.CompletedProcess[str]) 
     assert key == "clientAuth", (key, result.stderr)
 
 
+PROJECT_VALIDATION_STATED = 'projectValidation:\n  orgGrants: "counting"\n'
+RETENTION_STATED = "retention:\n  claimDays: 30\n  tombstoneDays: 30\n"
+
+
 def test_tls_client_auth_absent_is_refused_by_the_schema(tmp_path: Path) -> None:
     """`chart/ci/values.yaml` states `clientAuth: "off"`, so absence is made
     here by rendering WITHOUT that baseline — the same bare render an adopter
     who never set the key performs."""
-    # `projectValidation` is stated so the root's own `required` (memory M3)
-    # is not the first refusal helm prints.
+    # `projectValidation` and `retention` are stated so the root's own
+    # `required` (memory M3, M21) is not the first refusal helm prints.
     values = overlay(
-        'tls:\n  enabled: true\nprojectValidation:\n  orgGrants: "counting"\n',
+        "tls:\n  enabled: true\n" + PROJECT_VALIDATION_STATED + RETENTION_STATED,
         tmp_path,
     )
     assert_schema_refuses_client_auth(
@@ -444,18 +447,19 @@ def lint(chart: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
-PROJECT_VALIDATION_STATED = 'projectValidation:\n  orgGrants: "counting"\n'
 
 
 def chart_with_project_validation(tmp_path: Path) -> Path:
-    """A copy of the chart whose `values.yaml` states `projectValidation`, so a
-    bare lint of it is missing the `tls` keys alone. memory M3 made the root
-    require `projectValidation` too, and the two `tls` cases below are about
+    """A copy of the chart whose `values.yaml` states `projectValidation` and
+    `retention`, so a bare lint of it is missing the `tls` keys alone. memory M3
+    and M21 made the root require both, and the two `tls` cases below are about
     `tls`, not about which root key helm happens to print first."""
     copy = tmp_path / "chart"
     shutil.copytree(CHART, copy)
     values = copy / "values.yaml"
-    values.write_text(values.read_text() + "\n" + PROJECT_VALIDATION_STATED)
+    values.write_text(
+        values.read_text() + "\n" + PROJECT_VALIDATION_STATED + RETENTION_STATED
+    )
     return copy
 
 
@@ -467,6 +471,16 @@ def test_a_bare_lint_names_the_missing_project_validation() -> None:
     combined = result.stdout + result.stderr
     assert "values don't meet the specifications of the schema" in combined, combined
     assert "projectValidation" in combined, combined
+
+
+def test_a_bare_lint_names_the_missing_retention() -> None:
+    """memory M21 (ADR-1851 step 3): `values.yaml` ships no `retention`, and the
+    root requires it, so a bare lint names it."""
+    result = lint(CHART)
+    assert result.returncode != 0, result.stdout
+    combined = result.stdout + result.stderr
+    assert "values don't meet the specifications of the schema" in combined, combined
+    assert "retention" in combined, combined
 
 
 def test_a_bare_lint_refuses_the_missing_tls_enabled(tmp_path: Path) -> None:
@@ -860,7 +874,7 @@ TYPED_ON_PURPOSE: dict[str, dict[str, Any]] = {
     "database.maxLifetimeSeconds": {"type": "integer", "minimum": 1, "maximum": 31536000},
     "database.migrationLockTimeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 590},
     "tls.enabled": {"type": "boolean"},
-    # Plan M21, ADR-1851 step 1: optional, no default; step 3 makes both required.
+    # Plan M21, ADR-1851 step 3: required, no default.
     "retention.claimDays": {"type": "integer", "minimum": 2, "maximum": 3650},
     "retention.tombstoneDays": {"type": "integer", "minimum": 1, "maximum": 3650},
     "server.limits.maxConcurrentStreams": {"type": "integer", "minimum": 1, "maximum": 10000},
@@ -875,7 +889,7 @@ TYPED_ON_PURPOSE: dict[str, dict[str, Any]] = {
 # `server.limits` are `type: object`. project-db shipped it first; iam-db and
 # memory-db joined on purpose, so the three census tables agree.
 BLOCKS_ON_PURPOSE: dict[str, dict[str, Any]] = {
-    "": {"required": ["projectValidation", "server"]},
+    "": {"required": ["projectValidation", "retention", "server"]},
     "database": {
         "type": "object",
         "required": [
@@ -893,8 +907,8 @@ BLOCKS_ON_PURPOSE: dict[str, dict[str, Any]] = {
         ],
     },
     "projectValidation": {"type": "object", "required": ["orgGrants"]},
-    # Plan M21, ADR-1851 step 1: closed, optional keys, nothing required yet.
-    "retention": {"type": "object"},
+    # Plan M21, ADR-1851 step 3: closed, and both windows required.
+    "retention": {"type": "object", "required": ["claimDays", "tombstoneDays"]},
     "server": {"type": "object", "required": ["limits"]},
     "server.limits": {
         "type": "object",

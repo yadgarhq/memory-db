@@ -186,47 +186,21 @@ where
     ))
 }
 
-type Started = Result<Option<JoinHandle<()>>, Box<dyn std::error::Error>>;
-
-fn claims_if_stated(pool: &PgPool, days: Option<u32>) -> Started {
-    let Some(days) = days else {
-        tracing::warn!(
-            chart_key = crate::boot::CLAIM_DAYS_CHART_KEY,
-            "no window is stated, so no AdjustHeat claim is pruned. Set the chart value"
-        );
-        return Ok(None);
-    };
-    let handle = start_claims(pool.clone(), days, crate::boot::shutdown()?)?;
-    tracing::info!(
-        retention_claim_days = days,
-        "AdjustHeat claim sweep started"
-    );
-    Ok(Some(handle))
-}
-
-fn tombstones_if_stated(pool: &PgPool, days: Option<u32>) -> Started {
-    let Some(days) = days else {
-        tracing::warn!(
-            chart_key = crate::boot::TOMBSTONE_DAYS_CHART_KEY,
-            "no window is stated, so no deleted memory is erased. Set the chart value"
-        );
-        return Ok(None);
-    };
-    let handle = start_tombstones(pool.clone(), days, crate::boot::shutdown()?)?;
-    tracing::info!(retention_tombstone_days = days, "tombstone sweep started");
-    Ok(Some(handle))
-}
-
-/// Start the sweeps the chart stated a window for, each with its own shutdown
-/// signal. A window that is not stated starts nothing and logs one line naming
-/// the chart key: nothing is deleted without a window (ADR-1851 step 1).
+/// Start both sweeps, each with its own shutdown signal. Both windows are
+/// stated (ADR-1851 step 3): a chart that omits either one refuses the boot before
+/// this runs, so nothing here decides whether a sweep starts.
 pub fn start(
     pool: &PgPool,
     retention: &Retention,
 ) -> Result<Vec<JoinHandle<()>>, Box<dyn std::error::Error>> {
-    let started = [
-        claims_if_stated(pool, retention.claim_days())?,
-        tombstones_if_stated(pool, retention.tombstone_days())?,
-    ];
-    Ok(started.into_iter().flatten().collect())
+    let days = retention.claim_days();
+    let claims = start_claims(pool.clone(), days, crate::boot::shutdown()?)?;
+    tracing::info!(
+        retention_claim_days = days,
+        "AdjustHeat claim sweep started"
+    );
+    let days = retention.tombstone_days();
+    let tombstones = start_tombstones(pool.clone(), days, crate::boot::shutdown()?)?;
+    tracing::info!(retention_tombstone_days = days, "tombstone sweep started");
+    Ok(vec![claims, tombstones])
 }

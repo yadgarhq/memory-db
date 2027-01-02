@@ -111,7 +111,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     // 3. SERVE. Only now.
     install_metrics()?;
-    sweep::start(&pool, &retention)?; // M21, after the exporter; no window, no sweep
+    sweep::start(&pool, &retention)?; // M21, after the exporter; both windows are required
 
     // AFTER THE EXPORTER, NEVER BEFORE IT: a value recorded while there is no
     // recorder is a value nobody ever sees. This is the half of the rotation work

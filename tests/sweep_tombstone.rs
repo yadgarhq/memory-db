@@ -231,22 +231,33 @@ async fn start_runs_a_first_pass_and_stops_on_shutdown() {
         .expect("no panic");
 }
 
-/// Fail closed (ADR-1851 step 1): with no window stated, nothing is spawned and
-/// nothing is erased. No compiled-in default stands in.
+/// ADR-1851 step 3: both windows are stated, so `start` spawns both loops and
+/// the tombstone loop erases a row past its window. There is no "no window"
+/// arm left to start nothing.
 #[tokio::test]
-async fn no_stated_window_starts_no_sweep_and_erases_nothing() {
-    let world = World::fresh("memory_db_sweep_tomb_closed").await;
+async fn start_spawns_both_loops_and_erases_past_the_stated_window() {
+    let world = World::fresh("memory_db_sweep_tomb_start").await;
     let id = world.created(&s1(), c1()).await;
     world
         .set(&id, "deleted_at = now() - interval '4000 days'")
         .await;
-    let retention = yadgar_memory_db::boot::Retention::unset();
+    let retention = yadgar_memory_db::boot::Retention::from_env(|key| match key {
+        "RETENTION_CLAIM_DAYS" => Some("30".to_owned()),
+        "RETENTION_TOMBSTONE_DAYS" => Some("30".to_owned()),
+        _ => None,
+    })
+    .expect("both stated");
 
     let handles = sweep::start(&world.pool, &retention).expect("start");
 
-    assert!(handles.is_empty(), "no window, no loop");
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(present(&world, &id).await);
+    assert_eq!(handles.len(), 2, "one claim loop and one tombstone loop");
+    for _ in 0..50 {
+        if !present(&world, &id).await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the tombstone loop did not erase the row past its window");
 }
 
 /// § M21: "Given the crate, when `cargo tree` runs, then `yadgar-sweep` is a
